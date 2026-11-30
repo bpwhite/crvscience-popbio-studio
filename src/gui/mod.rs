@@ -793,6 +793,12 @@ impl PopBioApp {
                         s.eigen.net_reproductive_r0,
                         s.eigen.damping_ratio
                     ));
+                    ui.small(format!(
+                        "Generation Time T_c = {:.2} yr | Reactivity = {:.3}x | Max 25-yr Amp = {:.3}x",
+                        s.eigen.generation_time_t,
+                        s.eigen.first_step_reactivity,
+                        s.eigen.max_transient_amplification
+                    ));
                 }
 
                 ModuleId::E1SequencePopGen
@@ -1320,6 +1326,8 @@ impl PopBioApp {
             ExportSlidingCsv,
             ExportNetworkSvg,
             ExportNetworkGexf,
+            ExportT6MatrixJson,
+            ExportT6MatrixCsv,
             SaveWorkset,
         }
 
@@ -1451,6 +1459,18 @@ impl PopBioApp {
                 "Export Action (E2 Gephi)",
                 "export haplotype network gexf gephi e2",
                 PaletteAction::ExportNetworkGexf,
+            ),
+            (
+                "Export T6 Leslie/Lefkovitch Eigen Digest (JSON)...",
+                "Export Action (T6 lambda_1, T_c, reactivity, elasticity)",
+                "export t6 matrix leslie lefkovitch eigen generation time reactivity json",
+                PaletteAction::ExportT6MatrixJson,
+            ),
+            (
+                "Export T6 Leslie/Lefkovitch Eigen Digest (CSV)...",
+                "Export Action (T6 stage w/v/elasticity CSV)",
+                "export t6 matrix leslie lefkovitch eigen generation time reactivity csv",
+                PaletteAction::ExportT6MatrixCsv,
             ),
             (
                 "Save Portable .popworkset.json...",
@@ -1680,6 +1700,39 @@ impl PopBioApp {
                                 Err(e) => e,
                             };
                         }
+                    }
+                }
+                PaletteAction::ExportT6MatrixJson => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("JSON Digest", &["json"])
+                        .set_file_name("leslie_lefkovitch_digest.json")
+                        .save_file()
+                    {
+                        self.status_message = match self
+                            .workset
+                            .t6_matrix
+                            .to_digest_json()
+                            .and_then(|txt| write_export_file(&path, &txt, "T6 Matrix Digest JSON"))
+                        {
+                            Ok(msg) => msg,
+                            Err(e) => e,
+                        };
+                    }
+                }
+                PaletteAction::ExportT6MatrixCsv => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("CSV Table", &["csv"])
+                        .set_file_name("leslie_lefkovitch_digest.csv")
+                        .save_file()
+                    {
+                        self.status_message = match write_export_file(
+                            &path,
+                            &self.workset.t6_matrix.to_digest_csv(),
+                            "T6 Matrix Digest CSV",
+                        ) {
+                            Ok(msg) => msg,
+                            Err(e) => e,
+                        };
                     }
                 }
                 PaletteAction::SaveWorkset => self.export_workset_dialog(),

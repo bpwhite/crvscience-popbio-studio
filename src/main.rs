@@ -30,6 +30,7 @@ use popbio_studio::popgen_alignment::{
     export_popgen_digests_json, parse_sequence_alignment, GapHandling,
 };
 use popbio_studio::popgen_skyline::{run_skyline_and_expansion, run_sliding_window_scan};
+use popbio_studio::sim_landscapes_matrices::{LeslieLefkovitchSim, MatrixPreset};
 use popbio_studio::workset::WorksetState;
 
 #[derive(Parser, Debug)]
@@ -131,7 +132,7 @@ enum Commands {
         out_digest_csv: Option<PathBuf>,
     },
 
-    /// Export reproducible multi-metric PopGen summary digest (Watterson theta, Tajima's D, Fu & Li D*/F*, Harpending r) across an input alignment or all 4 built-in presets
+    /// Export reproducible multi-metric PopGen summary digest (Watterson theta, Tajima's D, Fu & Li D*/F*, Fu's Fs, AMOVA Phi_ST, Harpending r) across an input alignment or all 4 built-in presets
     PopgenDigest {
         /// Optional FASTA, PHYLIP, or NEXUS alignment path (omit to digest all 4 built-in benchmark alignments)
         #[arg(long)]
@@ -142,6 +143,25 @@ enum Commands {
         out_json: Option<PathBuf>,
 
         /// Optional CSV output path for PopGen summary digest
+        #[arg(long)]
+        out_csv: Option<PathBuf>,
+    },
+
+    /// Compute and export T6 Leslie/Lefkovitch eigen summary, generation time T_c, transient reactivity, and stage elasticities
+    MatrixDigest {
+        /// Matrix preset slug (`loggerhead`, `songbird`, or `woodland`)
+        #[arg(long, default_value = "loggerhead")]
+        preset: String,
+
+        /// Optional CSV matrix path overriding `--preset`
+        #[arg(long)]
+        csv_in: Option<PathBuf>,
+
+        /// Optional JSON output path
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+
+        /// Optional CSV output path
         #[arg(long)]
         out_csv: Option<PathBuf>,
     },
@@ -326,25 +346,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     compute_builtin_popgen_digests(GapHandling::PairwiseDeletion)?
                 };
                 println!(
-                    "{:<42} {:>4} {:>5} {:>10} {:>9} {:>9} {:>9} {:>8}",
-                    "DATASET", "N", "S", "THETA_W/bp", "TAJIMA_D", "FULI_D*", "FULI_F*", "HARP_R"
+                    "{:<40} {:>4} {:>4} {:>9} {:>8} {:>8} {:>8} {:>8} {:>7}",
+                    "DATASET", "N", "S", "THETA_W", "TAJ_D", "FU_FS", "PHI_ST", "HARP_R", "HD"
                 );
                 for d in &digests {
                     let fmt_o = |v: Option<f64>| {
                         v.map(|x| format!("{x:+.3}"))
                             .unwrap_or_else(|| "--".to_string())
                     };
-                    let short_name: String = d.dataset_name.chars().take(40).collect();
+                    let short_name: String = d.dataset_name.chars().take(38).collect();
                     println!(
-                        "{:<42} {:>4} {:>5} {:>10.6} {:>9} {:>9} {:>9} {:>8.4}",
+                        "{:<40} {:>4} {:>4} {:>9.5} {:>8} {:>8} {:>8} {:>8.4} {:>7.4}",
                         short_name,
                         d.num_sequences,
                         d.segregating_sites_s,
                         d.watterson_theta_per_site,
                         fmt_o(d.tajimas_d),
-                        fmt_o(d.fu_li_d_star),
-                        fmt_o(d.fu_li_f_star),
-                        d.harpending_raggedness
+                        fmt_o(d.fus_fs),
+                        d.amova_phi_st
+                            .map(|p| format!("{p:.4}"))
+                            .unwrap_or_else(|| "--".to_string()),
+                        d.harpending_raggedness,
+                        d.haplotype_diversity_hd
                     );
                 }
                 if let Some(p) = out_json {
@@ -354,6 +377,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(p) = out_csv {
                     fs::write(&p, export_popgen_digests_csv(&digests))?;
                     println!("Wrote PopGen summary digest CSV -> {}", p.display());
+                }
+                return Ok(());
+            }
+
+            Commands::MatrixDigest {
+                preset,
+                csv_in,
+                out_json,
+                out_csv,
+            } => {
+                let mut sim = LeslieLefkovitchSim::default();
+                if let Some(csv_path) = csv_in {
+                    let raw = fs::read_to_string(&csv_path)?;
+                    sim.load_from_csv(&raw)?;
+                } else {
+                    let p = MatrixPreset::from_slug(&preset).ok_or_else(|| {
+                        format!("Unknown matrix preset '{preset}'. Expected loggerhead, songbird, or woodland.")
+                    })?;
+                    sim.load_preset(p);
+                }
+                println!(
+                    "Preset: {} | lambda_1={:.4} | r={:+.4} | R_0={:.2} | T_c={:.2} yr | Reactivity={:.3}x | MaxAmp={:.3}x",
+                    sim.preset.label(),
+                    sim.eigen.dominant_lambda,
+                    sim.eigen.intrinsic_r,
+                    sim.eigen.net_reproductive_r0,
+                    sim.eigen.generation_time_t,
+                    sim.eigen.first_step_reactivity,
+                    sim.eigen.max_transient_amplification
+                );
+                if let Some(p) = out_json {
+                    fs::write(&p, sim.to_digest_json()?)?;
+                    println!("Wrote T6 matrix digest JSON -> {}", p.display());
+                }
+                if let Some(p) = out_csv {
+                    fs::write(&p, sim.to_digest_csv())?;
+                    println!("Wrote T6 matrix digest CSV -> {}", p.display());
                 }
                 return Ok(());
             }
@@ -394,7 +454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::load_window_icon;
+    use super::*;
 
     #[test]
     fn embedded_window_icon_is_valid_64x64_rgba() {
@@ -403,5 +463,32 @@ mod tests {
         assert_eq!(icon.height, 64);
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
         assert!(icon.rgba.iter().any(|&b| b > 0));
+    }
+
+    #[test]
+    fn cli_parses_matrix_digest_subcommand() {
+        let parsed = Cli::try_parse_from([
+            "popbio-studio",
+            "matrix-digest",
+            "--preset",
+            "songbird",
+            "--out-json",
+            "out/matrix.json",
+        ])
+        .expect("clap parses matrix-digest");
+        match parsed.command {
+            Some(Commands::MatrixDigest {
+                preset,
+                csv_in,
+                out_json,
+                out_csv,
+            }) => {
+                assert_eq!(preset, "songbird");
+                assert!(csv_in.is_none());
+                assert_eq!(out_json, Some(PathBuf::from("out/matrix.json")));
+                assert!(out_csv.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

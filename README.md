@@ -17,7 +17,8 @@
 2. **Scientific & Statistical Rigor**:
    - **Harpending's Mismatch Raggedness (`E1`, `E3`)**: Fixed mismatch index off-by-one (`r = sum_{i=1}^{d_max+1} (x_i - x_{i-1})^2`) so `n` identical sequences cleanly yield exact `r = 1.0`.
    - **Fu & Li's `D*` and `F*` (`E1`, `E4`)**: Uses exact multi-allelic total mutations `eta = sum_site (alleles - 1)`, per-allele singleton count `eta_1`, and complete Simonsen, Churchill & Aquadro (1995) unrooted `F*` variance (`a_theta = (n+1)/(3(n-1)) + (n-5)/n`, `b_theta^2 = ((n-1)/n)^2 d_n + 2(n^2+n+3)/(9n(n-1)) - 2(4 a_1 + 2 - n)/n^2`).
-   - **Bayesian Skyline MCMC (`E3`)**: Rejects out-of-bounds `[1e-8, 50.0]` scale proposals in-place without clamping bias while keeping exact `+delta` log-normal Jacobian, applies exact adjacent-boundary Hastings ratio `ln(N_valid(cur) / N_valid(next))`, and excludes skipped dead-end moves from `proposals`.
+   - **Fu's `Fs` (1997) & Excoffier AMOVA `Phi_ST` (`E1`, `popgen-digest`)**: Numerically stable log-space Stirling-number Ewens sampling statistic `Fs` for demographic expansion alongside 1-level hierarchical AMOVA among-deme vs. within-deme molecular variance partitioning (`Phi_ST`), surfaced in `E1` and JSON/CSV digests.
+   - **Leslie/Lefkovitch Generation Time & Transient Reactivity (`T6`, `matrix-digest`)**: Computes Caswell generation time `T_c`, Stott et al. (2011) normalized first-step reactivity `||A/lambda_1||_1`, and 25-year maximum transient amplification in `T6`, with `matrix-digest` CLI and `Ctrl+K` JSON/CSV exports.
 3. **2D / 3D Canvas & Plot Fidelity**:
    - **Sewall Wright 3D Adaptive Landscape (`T5`)**: Face-normal Lambertian diffuse + Blinn-Phong specular surface relief shading, projected 3D `Trait X` / `Trait Y` / `W_bar` axes with numeric ticks, and a dedicated vertical `W_bar` fitness colorbar (`0.45..1.60`).
    - **Spatial Patch Hover Telemetry (`I2`, `M3`, `T1`)**: Live mouse-hover highlight and per-patch quantitative popups across Huffaker 6x4 citrus oranges, 24x24 bacteriophage agar cells, and 64-patch Levins metapopulation nodes.
@@ -49,7 +50,8 @@
 | `--screenshot-view <1..3>` | Headless preset (`1` Wright 3D, `2` Skyline, `3` Haplotype Network) | `1` |
 | `simulate [--module <SLUG>] [--steps 400] [--out simulation_output.csv]` | Run headless dynamical module & export time series + phases to CSV | — |
 | `analyze-fasta <INPUT> [options]` | Empirical FASTA/PHYLIP/NEXUS PopGen, Skyline MCMC, sliding windows, network | — |
-| `popgen-digest [--input <FILE>] [--out-json <JSON>] [--out-csv <CSV>]` | Reproducible multi-metric PopGen digest (`theta_W`, Tajima's `D`, Fu & Li `D*/F*`, Harpending `r`) | Built-in 4 presets |
+| `popgen-digest [--input <FILE>] [--out-json <JSON>] [--out-csv <CSV>]` | Reproducible multi-metric PopGen digest (`theta_W`, Tajima's `D`, Fu & Li `D*/F*`, Fu's `Fs`, AMOVA `Phi_ST`, Harpending `r`) | Built-in 4 presets |
+| `matrix-digest [--preset <SLUG>] [--csv-in <CSV>] [--out-json <JSON>] [--out-csv <CSV>]` | Export `T6` Leslie/Lefkovitch eigen summary, generation time `T_c`, transient reactivity & stage elasticities | `loggerhead` |
 
 Key `analyze-fasta` flags: `--epsilon 0`, `--bsp-groups 4`, `--bsp-mcmc-steps 2500`, `--clock-rate 1e-7`, `--window-bp 24`, `--step-bp 6`, `--out-stats <JSON>`, `--out-digest-json <JSON>`, `--out-digest-csv <CSV>`, `--out-skyline-csv <CSV>`, `--out-windows-csv <CSV>`, `--out-svg <SVG>`, `--out-gexf <GEXF>`.
 
@@ -60,9 +62,9 @@ $env:CARGO_BUILD_JOBS='4'; cargo test --all-targets --release
 cargo run --release
 ```
 
-Observed `--all-targets --release` verification (`30 passed; 0 failed`, zero warnings):
-- `src\lib.rs`: `17 passed; 0 failed` (includes PopGen summary digest JSON/CSV & edge-case tests)
-- `src\main.rs`: `1 passed; 0 failed`
+Observed `--all-targets --release` verification (`33 passed; 0 failed`, zero warnings):
+- `src\lib.rs`: `19 passed; 0 failed` (includes Fu's `Fs`, AMOVA `Phi_ST`, PopGen summary digest JSON/CSV, and `T6` generation-time/transient-reactivity digest tests)
+- `src\main.rs`: `2 passed; 0 failed` (embedded icon + `matrix-digest` CLI parser)
 - `tests\popbio_integration.rs`: `12 passed; 0 failed` (verifies identical-sequence Harpending `r == 1.0`, tri-allelic `{A:6, C:1, G:1}` `eta == 2, singleton_sites_eta1 == 2` with exact Simonsen/Fu & Li `D*`/`F*`, BSP MCMC bounds rejection & boundary Hastings ratio, adaptive scientific tick formatting, hotkeys `1`–`4`/`R`/`.`/`N`, and all 19 modules stepping & exporting cleanly).
 
 ## Documentation

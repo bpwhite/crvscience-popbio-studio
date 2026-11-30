@@ -92,6 +92,14 @@ pub struct PopGenSummary {
     pub tajimas_d_pval_beta: Option<f64>,
     pub fu_li_d_star: Option<f64>,
     pub fu_li_f_star: Option<f64>,
+    #[serde(default)]
+    pub fus_fs: Option<f64>,
+    #[serde(default)]
+    pub amova_phi_st: Option<f64>,
+    #[serde(default)]
+    pub amova_pct_among: Option<f64>,
+    #[serde(default)]
+    pub amova_pct_within: Option<f64>,
     pub mismatch_histogram: Vec<(usize, usize)>,
     pub harpending_raggedness: f64,
     pub gc_content_pct: f64,
@@ -101,7 +109,7 @@ pub struct PopGenSummary {
 }
 
 /// Reproducible multi-metric population genetics & neutrality summary digest
-/// (`Watterson's theta`, `Tajima's D`, `Fu & Li D*/F*`, and `Harpending raggedness`).
+/// (`Watterson's theta`, `Tajima's D`, `Fu & Li D*/F*`, `Fu's Fs`, `AMOVA Phi_ST`, and `Harpending r`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopGenSummaryDigest {
     pub dataset_name: String,
@@ -121,6 +129,14 @@ pub struct PopGenSummaryDigest {
     pub tajimas_d_pval_beta: Option<f64>,
     pub fu_li_d_star: Option<f64>,
     pub fu_li_f_star: Option<f64>,
+    #[serde(default)]
+    pub fus_fs: Option<f64>,
+    #[serde(default)]
+    pub amova_phi_st: Option<f64>,
+    #[serde(default)]
+    pub amova_pct_among: Option<f64>,
+    #[serde(default)]
+    pub amova_pct_within: Option<f64>,
     pub harpending_raggedness: f64,
     pub mean_hudson_fst: Option<f64>,
     pub gc_content_pct: f64,
@@ -151,12 +167,13 @@ impl PopGenSummary {
             let sum: f64 = self.pop_divergences.iter().map(|d| d.hudson_fst).sum();
             Some(sum / (self.pop_divergences.len() as f64))
         };
-        let neutrality_classification = match (self.tajimas_d, self.fu_li_d_star) {
-            (Some(td), _) if td <= -1.5 => "Negative Tajima's D (Expansion / Purifying Sweep)".to_string(),
-            (Some(td), _) if td >= 1.5 => "Positive Tajima's D (Balancing / Bottleneck / Structure)".to_string(),
-            (Some(_), Some(fl)) if fl <= -1.5 => "Excess Singletons (Fu & Li D* < -1.5)".to_string(),
-            (Some(_), _) => "Near-Neutral Equilibrium".to_string(),
-            (None, _) => "Insufficient Polymorphism / Sample Size".to_string(),
+        let neutrality_classification = match (self.tajimas_d, self.fu_li_d_star, self.fus_fs) {
+            (Some(td), _, _) if td <= -1.5 => "Negative Tajima's D (Expansion / Purifying Sweep)".to_string(),
+            (Some(td), _, _) if td >= 1.5 => "Positive Tajima's D (Balancing / Bottleneck / Structure)".to_string(),
+            (_, _, Some(fs)) if fs <= -3.0 => "Negative Fu's Fs (Demographic Expansion / Excess Haplotypes)".to_string(),
+            (Some(_), Some(fl), _) if fl <= -1.5 => "Excess Singletons (Fu & Li D* < -1.5)".to_string(),
+            (Some(_), _, _) => "Near-Neutral Equilibrium".to_string(),
+            (None, _, _) => "Insufficient Polymorphism / Sample Size".to_string(),
         };
         PopGenSummaryDigest {
             dataset_name: self.dataset_name.clone(),
@@ -176,6 +193,10 @@ impl PopGenSummary {
             tajimas_d_pval_beta: self.tajimas_d_pval_beta,
             fu_li_d_star: self.fu_li_d_star,
             fu_li_f_star: self.fu_li_f_star,
+            fus_fs: self.fus_fs,
+            amova_phi_st: self.amova_phi_st,
+            amova_pct_among: self.amova_pct_among,
+            amova_pct_within: self.amova_pct_within,
             harpending_raggedness: self.harpending_raggedness,
             mean_hudson_fst,
             gc_content_pct: self.gc_content_pct,
@@ -198,11 +219,11 @@ impl PopGenSummary {
 /// Export one or more `PopGenSummaryDigest` rows to RFC 4180 CSV.
 pub fn export_popgen_digests_csv(digests: &[PopGenSummaryDigest]) -> String {
     let mut out = String::from(
-        "dataset_name,num_sequences,alignment_length,effective_sites,segregating_sites_s,total_mutations_eta,singleton_sites_eta1,num_haplotypes_k,haplotype_diversity_hd,nucleotide_diversity_pi,watterson_theta_per_locus,watterson_theta_per_site,tajimas_d,tajimas_d_pval_normal,tajimas_d_pval_beta,fu_li_d_star,fu_li_f_star,harpending_raggedness,mean_hudson_fst,gc_content_pct,neutrality_classification\n",
+        "dataset_name,num_sequences,alignment_length,effective_sites,segregating_sites_s,total_mutations_eta,singleton_sites_eta1,num_haplotypes_k,haplotype_diversity_hd,nucleotide_diversity_pi,watterson_theta_per_locus,watterson_theta_per_site,tajimas_d,tajimas_d_pval_normal,tajimas_d_pval_beta,fu_li_d_star,fu_li_f_star,fus_fs,amova_phi_st,amova_pct_among,amova_pct_within,harpending_raggedness,mean_hudson_fst,gc_content_pct,neutrality_classification\n",
     );
     for d in digests {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{:.6},{},{:.2},{}\n",
+            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{},{},{:.6},{},{:.2},{}\n",
             csv_escape_popgen(&d.dataset_name),
             d.num_sequences,
             d.alignment_length,
@@ -220,6 +241,10 @@ pub fn export_popgen_digests_csv(digests: &[PopGenSummaryDigest]) -> String {
             fmt_opt_f64_csv_pg(d.tajimas_d_pval_beta, 6),
             fmt_opt_f64_csv_pg(d.fu_li_d_star, 6),
             fmt_opt_f64_csv_pg(d.fu_li_f_star, 6),
+            fmt_opt_f64_csv_pg(d.fus_fs, 6),
+            fmt_opt_f64_csv_pg(d.amova_phi_st, 6),
+            fmt_opt_f64_csv_pg(d.amova_pct_among, 3),
+            fmt_opt_f64_csv_pg(d.amova_pct_within, 3),
             d.harpending_raggedness,
             fmt_opt_f64_csv_pg(d.mean_hudson_fst, 6),
             d.gc_content_pct,
@@ -530,6 +555,148 @@ fn tajima_beta_two_tailed_pvalue(d_val: f64, n: usize) -> Option<f64> {
     Some((2.0 * cdf.min(1.0 - cdf)).clamp(0.0, 1.0))
 }
 
+fn log_add_exp(a: f64, b: f64) -> f64 {
+    if a == f64::NEG_INFINITY {
+        return b;
+    }
+    if b == f64::NEG_INFINITY {
+        return a;
+    }
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    hi + (lo - hi).exp().ln_1p()
+}
+
+/// Fu (1997) `F_S` neutrality / demographic expansion statistic computed in log-space
+/// using unsigned Stirling numbers of the first kind `|S_n^(k)|` and Ewens sampling formula.
+pub fn compute_fus_fs(n: usize, k_obs: usize, theta_pi_mean_diffs: f64) -> Option<f64> {
+    if n < 2 || k_obs < 2 || k_obs > n || !theta_pi_mean_diffs.is_finite() || theta_pi_mean_diffs <= 1e-12 {
+        return None;
+    }
+    // Unsigned Stirling numbers of the first kind in log-space:
+    // c(m, k) = (m - 1) * c(m - 1, k) + c(m - 1, k - 1), c(1, 1) = 1.
+    let mut ln_s = vec![f64::NEG_INFINITY; n + 1];
+    ln_s[1] = 0.0;
+    for m in 2..=n {
+        let mf = (m - 1) as f64;
+        let ln_m1 = mf.ln();
+        for k in (1..=m).rev() {
+            let term_stay = if ln_s[k].is_finite() {
+                ln_m1 + ln_s[k]
+            } else {
+                f64::NEG_INFINITY
+            };
+            let term_up = ln_s[k - 1];
+            ln_s[k] = log_add_exp(term_stay, term_up);
+        }
+    }
+
+    let ln_theta = theta_pi_mean_diffs.ln();
+    let mut ln_s_prime = f64::NEG_INFINITY; // sum_{k = k_obs..=n} |S_n^(k)| * theta^k
+    let mut ln_one_minus = f64::NEG_INFINITY; // sum_{k = 1..k_obs} |S_n^(k)| * theta^k
+    for k in 1..=n {
+        let term = ln_s[k] + (k as f64) * ln_theta;
+        if k >= k_obs {
+            ln_s_prime = log_add_exp(ln_s_prime, term);
+        } else {
+            ln_one_minus = log_add_exp(ln_one_minus, term);
+        }
+    }
+    if !ln_s_prime.is_finite() || !ln_one_minus.is_finite() {
+        return None;
+    }
+    let fs = ln_s_prime - ln_one_minus;
+    if fs.is_finite() {
+        Some(fs)
+    } else {
+        None
+    }
+}
+
+/// Excoffier, Smouse & Quattro (1992) 1-level AMOVA molecular variance partition:
+/// returns `(phi_st, pct_among_demes, pct_within_demes)` when >= 2 demes and `N > P`.
+fn compute_amova_phi_st(
+    pop_groups: &BTreeMap<String, Vec<usize>>,
+    bytes: &[&[u8]],
+    complete_cols: &[usize],
+    gap_mode: GapHandling,
+) -> Option<(f64, f64, f64)> {
+    let p_count = pop_groups.len();
+    let n_total: usize = pop_groups.values().map(Vec::len).sum();
+    if p_count < 2 || n_total <= p_count {
+        return None;
+    }
+    let l_total = bytes.first().map(|r| r.len()).unwrap_or(0);
+    if l_total == 0 {
+        return None;
+    }
+
+    let pair_diffs = |i: usize, j: usize| -> f64 {
+        let mut diffs = 0usize;
+        match gap_mode {
+            GapHandling::CompleteDeletion => {
+                for &c in complete_cols {
+                    if bytes[i][c] != bytes[j][c] {
+                        diffs += 1;
+                    }
+                }
+            }
+            GapHandling::PairwiseDeletion => {
+                for c in 0..l_total {
+                    let bi = bytes[i][c];
+                    let bj = bytes[j][c];
+                    if is_valid_base(bi) && is_valid_base(bj) && bi != bj {
+                        diffs += 1;
+                    }
+                }
+            }
+        }
+        diffs as f64
+    };
+
+    let mut sum_all = 0.0;
+    for i in 0..n_total {
+        for j in (i + 1)..n_total {
+            sum_all += pair_diffs(i, j);
+        }
+    }
+    let ss_total = sum_all / (n_total as f64);
+
+    let mut ss_within = 0.0;
+    let mut sum_n_sq = 0.0;
+    for idxs in pop_groups.values() {
+        let np = idxs.len();
+        sum_n_sq += (np * np) as f64;
+        if np >= 2 {
+            let mut sum_p = 0.0;
+            for a in 0..np {
+                for b in (a + 1)..np {
+                    sum_p += pair_diffs(idxs[a], idxs[b]);
+                }
+            }
+            ss_within += sum_p / (np as f64);
+        }
+    }
+    let ss_among = (ss_total - ss_within).max(0.0);
+    let df_among = (p_count - 1) as f64;
+    let df_within = (n_total - p_count) as f64;
+    let ms_among = ss_among / df_among;
+    let ms_within = ss_within / df_within;
+    let nf = n_total as f64;
+    let n_c = ((nf - sum_n_sq / nf) / df_among).max(1e-9);
+
+    let sigma2_within = ms_within.max(0.0);
+    let sigma2_among = ((ms_among - ms_within) / n_c).max(0.0);
+    let sigma2_total = sigma2_among + sigma2_within;
+    let phi_st = if sigma2_total > 1e-12 {
+        (sigma2_among / sigma2_total).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pct_among = 100.0 * phi_st;
+    let pct_within = 100.0 * (1.0 - phi_st);
+    Some((phi_st, pct_among, pct_within))
+}
+
 /// Compute comprehensive population genetic summary statistics on an aligned DNA dataset.
 pub fn analyze_alignment(
     dataset_name: &str,
@@ -779,11 +946,18 @@ pub fn analyze_alignment(
         (None, None)
     };
 
+    let fus_fs = compute_fus_fs(n, num_haplotypes_k, mean_pairwise_diffs_k);
+
     // Multi-population Hudson (1992) F_ST, D_XY, D_a, and Nm
     let mut pop_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, seq) in sequences.iter().enumerate() {
         pop_groups.entry(seq.population.clone()).or_default().push(idx);
     }
+    let amova_res = compute_amova_phi_st(&pop_groups, &bytes, &complete_cols, gap_mode);
+    let (amova_phi_st, amova_pct_among, amova_pct_within) = match amova_res {
+        Some((phi, pa, pw)) => (Some(phi), Some(pa), Some(pw)),
+        None => (None, None, None),
+    };
     let pop_names: Vec<String> = pop_groups.keys().cloned().collect();
     let mut pop_divergences = Vec::new();
 
@@ -952,6 +1126,10 @@ pub fn analyze_alignment(
         tajimas_d_pval_beta,
         fu_li_d_star,
         fu_li_f_star,
+        fus_fs,
+        amova_phi_st,
+        amova_pct_among,
+        amova_pct_within,
         mismatch_histogram,
         harpending_raggedness: raggedness,
         gc_content_pct,
@@ -1105,5 +1283,37 @@ mod tests {
         let single_csv = sum.to_digest_csv();
         assert_eq!(single_csv.lines().count(), 2);
         assert!(single_csv.contains("\"Identical \"\"Pair\"\"\""));
+    }
+
+    #[test]
+    fn fus_fs_and_amova_phi_st_match_exact_analytical_benchmarks() {
+        // Exact analytical Ewens probability for n = 3, k_obs = 3, theta = 1.0:
+        // S' = 1 / (1 * 2 * 3) = 1/6, 1 - S' = 5/6 => Fs = ln(1/5) = -ln(5)
+        let fs_exact = compute_fus_fs(3, 3, 1.0).expect("Fu's Fs defined for n=3, k=3");
+        assert!(
+            (fs_exact - (-5.0_f64.ln())).abs() < 1e-12,
+            "expected -ln(5), got {fs_exact}"
+        );
+        assert!(compute_fus_fs(3, 1, 1.0).is_none());
+
+        let digests =
+            compute_builtin_popgen_digests(GapHandling::PairwiseDeletion).expect("builtin digests");
+        // Preset 2 (E. coli rpoB star phylogeny): negative Fu's Fs indicating excess rare haplotypes
+        let ecoli = &digests[2];
+        assert!(
+            ecoli.fus_fs.is_some_and(|fs| fs < -1.0),
+            "expected negative Fu's Fs on star phylogeny, got {:?}",
+            ecoli.fus_fs
+        );
+        // Preset 1 (Tribolium 3-island archipelago): strong among-island AMOVA Phi_ST
+        let tribolium = &digests[1];
+        assert!(
+            tribolium.amova_phi_st.is_some_and(|p| p > 0.35 && p <= 1.0),
+            "expected substantial AMOVA Phi_ST on 3-island Tribolium, got {:?}",
+            tribolium.amova_phi_st
+        );
+        if let (Some(pa), Some(pw)) = (tribolium.amova_pct_among, tribolium.amova_pct_within) {
+            assert!((pa + pw - 100.0).abs() < 1e-6);
+        }
     }
 }

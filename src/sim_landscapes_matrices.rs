@@ -328,6 +328,15 @@ pub enum MatrixPreset {
 }
 
 impl MatrixPreset {
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "loggerhead" | "turtle" | "caretta" => Some(Self::LoggerheadTurtleLefkovitch7),
+            "songbird" | "leslie" | "passerine" => Some(Self::SongbirdLeslie4),
+            "woodland" | "herb" | "perennial" => Some(Self::WoodlandPerennialLefkovitch5),
+            _ => None,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::LoggerheadTurtleLefkovitch7 => {
@@ -350,6 +359,12 @@ pub struct MatrixEigenSummary {
     pub intrinsic_r: f64,
     pub net_reproductive_r0: f64,
     pub damping_ratio: f64,
+    #[serde(default)]
+    pub generation_time_t: f64,
+    #[serde(default)]
+    pub first_step_reactivity: f64,
+    #[serde(default)]
+    pub max_transient_amplification: f64,
     pub stable_distribution_w: Vec<f64>,
     pub reproductive_value_v: Vec<f64>,
     pub sensitivity: Vec<Vec<f64>>,
@@ -399,6 +414,9 @@ impl Default for LeslieLefkovitchSim {
                 intrinsic_r: 0.0,
                 net_reproductive_r0: 1.0,
                 damping_ratio: 1.1,
+                generation_time_t: 1.0,
+                first_step_reactivity: 1.0,
+                max_transient_amplification: 1.0,
                 stable_distribution_w: Vec::new(),
                 reproductive_value_v: Vec::new(),
                 sensitivity: Vec::new(),
@@ -916,6 +934,9 @@ impl LeslieLefkovitchSim {
                 intrinsic_r: 1e-9_f64.ln(),
                 net_reproductive_r0: 0.0,
                 damping_ratio: 1.0,
+                generation_time_t: 0.0,
+                first_step_reactivity: 0.0,
+                max_transient_amplification: 0.0,
                 stable_distribution_w: vec![1.0 / (k as f64); k],
                 reproductive_value_v: vec![1.0; k],
                 sensitivity: vec![vec![1.0 / (k as f64); k]; k],
@@ -1287,20 +1308,24 @@ impl LeslieLefkovitchSim {
             }
         }
 
-        // Net reproductive rate R_0 approximation via cumulative cohort survivorship * fecundity
+        // Net reproductive rate R_0 & cohort generation time T_mu via cumulative cohort survivorship * fecundity
         let mut r0 = 0.0;
+        let mut t_num = 0.0;
         let mut cohort = vec![0.0; k];
         cohort[0] = 1.0;
-        for _ in 0..80 {
+        for step_idx in 0..80 {
+            let mut step_repro = 0.0;
             for c in 1..k {
-                r0 += mat[0][c] * cohort[c];
+                step_repro += mat[0][c] * cohort[c];
             }
             if matches!(
                 self.preset,
                 MatrixPreset::SongbirdLeslie4 | MatrixPreset::Custom
             ) {
-                r0 += mat[0][0] * cohort[0];
+                step_repro += mat[0][0] * cohort[0];
             }
+            r0 += step_repro;
+            t_num += ((step_idx + 1) as f64) * step_repro;
             let mut next_c = vec![0.0; k];
             for r in 1..k {
                 for c in 0..k {
@@ -1313,17 +1338,143 @@ impl LeslieLefkovitchSim {
             }
         }
 
+        // Caswell (2001) generation time T = ln(R_0) / ln(lambda_1), falling back to cohort mean age T_mu
+        let generation_time_t = if lambda > 1e-6 && (lambda - 1.0).abs() > 1e-4 && r0 > 1e-9 {
+            (r0.ln() / lambda.ln()).max(1.0)
+        } else if r0 > 1e-9 {
+            (t_num / r0).max(1.0)
+        } else {
+            0.0
+        };
+
+        // Stott et al. (2011) normalized transient amplification bounds:
+        // Reactivity = max_j sum_i A_ij / lambda_1, Max Amp = max_{1<=t<=25} ||(A / lambda_1)^t||_1
+        let (first_step_reactivity, max_transient_amplification) = if lambda > 1e-12 {
+            let mut a_hat = vec![vec![0.0_f64; k]; k];
+            for r in 0..k {
+                for c in 0..k {
+                    a_hat[r][c] = mat[r][c] / lambda;
+                }
+            }
+            let norm_1 = |m: &[Vec<f64>]| -> f64 {
+                (0..k)
+                    .map(|c| (0..k).map(|r| m[r][c].abs()).sum::<f64>())
+                    .fold(0.0_f64, f64::max)
+            };
+            let react = norm_1(&a_hat);
+            let mut max_amp = react;
+            let mut cur = a_hat.clone();
+            for _ in 2..=25 {
+                let mut nxt = vec![vec![0.0_f64; k]; k];
+                for r in 0..k {
+                    for c in 0..k {
+                        let mut acc = 0.0;
+                        for m_idx in 0..k {
+                            acc += cur[r][m_idx] * a_hat[m_idx][c];
+                        }
+                        nxt[r][c] = acc;
+                    }
+                }
+                let n1 = norm_1(&nxt);
+                if n1.is_finite() {
+                    max_amp = max_amp.max(n1);
+                }
+                cur = nxt;
+            }
+            (react, max_amp)
+        } else {
+            (0.0, 0.0)
+        };
+
         self.eigen = MatrixEigenSummary {
             dominant_lambda: lambda,
             intrinsic_r: lambda.max(1e-9).ln(),
             net_reproductive_r0: r0,
             damping_ratio,
+            generation_time_t,
+            first_step_reactivity,
+            max_transient_amplification,
             stable_distribution_w: w,
             reproductive_value_v: v,
             sensitivity,
             elasticity,
             stage_elasticity_totals,
         };
+    }
+
+    /// Export T6 Leslie/Lefkovitch eigen, generation-time, reactivity, and stage-elasticity digest as pretty JSON.
+    pub fn to_digest_json(&self) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct StageDigestRow<'a> {
+            stage_index_1based: usize,
+            stage_name: &'a str,
+            stable_distribution_w: f64,
+            reproductive_value_v: f64,
+            stage_elasticity_total: f64,
+            current_abundance: f64,
+        }
+        #[derive(Serialize)]
+        struct MatrixDigest<'a> {
+            preset: &'a str,
+            dominant_lambda: f64,
+            intrinsic_r: f64,
+            net_reproductive_r0: f64,
+            damping_ratio: f64,
+            generation_time_t: f64,
+            first_step_reactivity: f64,
+            max_transient_amplification: f64,
+            stages: Vec<StageDigestRow<'a>>,
+        }
+        let k = self.stage_names.len();
+        let stages = (0..k)
+            .map(|i| StageDigestRow {
+                stage_index_1based: i + 1,
+                stage_name: self.stage_names.get(i).map(String::as_str).unwrap_or("Stage"),
+                stable_distribution_w: self.eigen.stable_distribution_w.get(i).copied().unwrap_or(0.0),
+                reproductive_value_v: self.eigen.reproductive_value_v.get(i).copied().unwrap_or(0.0),
+                stage_elasticity_total: self.eigen.stage_elasticity_totals.get(i).copied().unwrap_or(0.0),
+                current_abundance: self.abundances.get(i).copied().unwrap_or(0.0),
+            })
+            .collect();
+        let payload = MatrixDigest {
+            preset: self.preset.label(),
+            dominant_lambda: self.eigen.dominant_lambda,
+            intrinsic_r: self.eigen.intrinsic_r,
+            net_reproductive_r0: self.eigen.net_reproductive_r0,
+            damping_ratio: self.eigen.damping_ratio,
+            generation_time_t: self.eigen.generation_time_t,
+            first_step_reactivity: self.eigen.first_step_reactivity,
+            max_transient_amplification: self.eigen.max_transient_amplification,
+            stages,
+        };
+        serde_json::to_string_pretty(&payload)
+            .map_err(|e| format!("Failed to serialize T6 matrix digest JSON: {e}"))
+    }
+
+    /// Export T6 Leslie/Lefkovitch stage eigenvectors and elasticity summary as RFC 4180 CSV.
+    pub fn to_digest_csv(&self) -> String {
+        let mut out = String::from(
+            "stage_index,stage_name,dominant_lambda,intrinsic_r,net_reproductive_r0,damping_ratio,generation_time_t,first_step_reactivity,max_transient_amplification,stable_distribution_w,reproductive_value_v,stage_elasticity_total\n",
+        );
+        for (i, name) in self.stage_names.iter().enumerate() {
+            let safe_name = name.replace('"', "\"\"");
+            out.push_str(&format!(
+                "{},\"{}\",{:.6},{:.6},{:.4},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6}\n",
+                i + 1,
+                safe_name,
+                self.eigen.dominant_lambda,
+                self.eigen.intrinsic_r,
+                self.eigen.net_reproductive_r0,
+                self.eigen.damping_ratio,
+                self.eigen.generation_time_t,
+                self.eigen.first_step_reactivity,
+                self.eigen.max_transient_amplification,
+                self.eigen.stable_distribution_w.get(i).copied().unwrap_or(0.0),
+                self.eigen.reproductive_value_v.get(i).copied().unwrap_or(0.0),
+                self.eigen.stage_elasticity_totals.get(i).copied().unwrap_or(0.0),
+            ));
+        }
+        out
     }
 
     fn update_phase_and_record(&mut self) {
@@ -2350,5 +2501,38 @@ mod tests {
                 assert!((e_sum - 1.0).abs() < 1e-6, "{lbl}: e_sum={e_sum}");
             }
         }
+    }
+
+    #[test]
+    fn leslie_generation_time_transient_reactivity_and_digest_exports_work() {
+        let mut sim = LeslieLefkovitchSim::default();
+        assert!(
+            sim.eigen.generation_time_t > 10.0,
+            "Loggerhead sea turtle generation time should exceed 10 yr, got {}",
+            sim.eigen.generation_time_t
+        );
+        assert!(
+            sim.eigen.first_step_reactivity >= 1.0,
+            "Normalized first-step reactivity should be >= 1.0, got {}",
+            sim.eigen.first_step_reactivity
+        );
+        assert!(
+            sim.eigen.max_transient_amplification >= sim.eigen.first_step_reactivity,
+            "Max transient amplification should be >= reactivity"
+        );
+
+        let json = sim.to_digest_json().expect("T6 digest JSON");
+        let val: serde_json::Value = serde_json::from_str(&json).expect("parse T6 JSON");
+        assert!(val.get("generation_time_t").is_some());
+        assert!(val.get("first_step_reactivity").is_some());
+        assert_eq!(val["stages"].as_array().map(|a| a.len()), Some(7));
+
+        let csv = sim.to_digest_csv();
+        assert_eq!(csv.lines().count(), 8);
+        assert!(csv.contains("generation_time_t"));
+        assert!(csv.contains("max_transient_amplification"));
+
+        sim.load_preset(MatrixPreset::from_slug("songbird").expect("songbird slug"));
+        assert!(sim.eigen.generation_time_t >= 1.0 && sim.eigen.generation_time_t < 6.0);
     }
 }

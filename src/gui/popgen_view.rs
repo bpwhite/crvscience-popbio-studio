@@ -541,6 +541,38 @@ pub fn render_popgen_summary_view(ui: &mut Ui, emp: &mut EmpiricalWorkspaceState
                     ui.label(RichText::new(fl_str).monospace());
                     ui.end_row();
 
+                    ui.label("Fu's Fs (1997):");
+                    let fs_str = match sum.fus_fs {
+                        Some(fs) => format!(
+                            "Fs = {:+.4}  {}",
+                            fs,
+                            if fs <= -3.0 {
+                                "(Excess haplotypes / demographic expansion)"
+                            } else if fs >= 3.0 {
+                                "(Haplotype deficit / balancing or bottleneck)"
+                            } else {
+                                "(Near-neutral Ewens expectation)"
+                            }
+                        ),
+                        None => "N/A (requires K >= 2 haplotypes and pi > 0)".to_string(),
+                    };
+                    ui.label(RichText::new(fs_str).monospace());
+                    ui.end_row();
+
+                    if let (Some(phi), Some(pa), Some(pw)) =
+                        (sum.amova_phi_st, sum.amova_pct_among, sum.amova_pct_within)
+                    {
+                        ui.label("AMOVA Partition (Excoffier 1992):");
+                        ui.label(
+                            RichText::new(format!(
+                                "Phi_ST = {:.4}   ({:.1}% among demes / {:.1}% within demes)",
+                                phi, pa, pw
+                            ))
+                            .monospace(),
+                        );
+                        ui.end_row();
+                    }
+
                     ui.label("Harpending Mismatch Raggedness (r):");
                     ui.label(
                         RichText::new(format!(
