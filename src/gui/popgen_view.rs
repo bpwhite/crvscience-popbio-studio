@@ -278,6 +278,28 @@ pub fn render_empirical_controls(
                         }
                     }
                 }
+                if ui.button("Network JSON...").clicked() {
+                    if let Some(net) = &emp.network {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Network JSON", &["json"])
+                            .set_file_name("haplotype_network.json")
+                            .save_file()
+                        {
+                            match net.to_json_pretty().and_then(|txt| {
+                                write_export_file(&path, &txt, "Haplotype Network JSON")
+                            }) {
+                                Ok(msg) => {
+                                    emp.last_error = None;
+                                    *status_msg = msg;
+                                }
+                                Err(err) => {
+                                    emp.last_error = Some(err.clone());
+                                    *status_msg = err;
+                                }
+                            }
+                        }
+                    }
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("PopGen Digest JSON...").clicked() {
@@ -582,6 +604,22 @@ pub fn render_popgen_summary_view(ui: &mut Ui, emp: &mut EmpiricalWorkspaceState
                         .monospace(),
                     );
                     ui.end_row();
+
+                    ui.label("Ramos-Onsins & Rozas R_2 (2002):");
+                    let r2_str = match sum.ramos_onsins_r2 {
+                        Some(r2) => format!(
+                            "R_2 = {:.5}  {}",
+                            r2,
+                            if r2 < 0.12 {
+                                "(Low R_2 — strong small-sample growth signal)"
+                            } else {
+                                "(Moderate / equilibrium singleton spread)"
+                            }
+                        ),
+                        None => "N/A (requires n >= 4 and S >= 1)".to_string(),
+                    };
+                    ui.label(RichText::new(r2_str).monospace());
+                    ui.end_row();
                 });
 
             if !sum.pop_divergences.is_empty() {
@@ -634,6 +672,34 @@ pub fn render_popgen_summary_view(ui: &mut Ui, emp: &mut EmpiricalWorkspaceState
                 })
                 .collect();
             draw_scientific_plot(ui, "mismatch_dist_plot", 165.0, &[], &bars, &[]);
+
+            if !sum.folded_sfs.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Folded Site Frequency Spectrum (Minor Allele Count Distribution)").strong());
+                let sfs_bars: Vec<PlotBar> = sum
+                    .folded_sfs
+                    .iter()
+                    .map(|&(mac, cnt)| PlotBar {
+                        x: mac as f64,
+                        y: cnt as f64,
+                        width: 0.65,
+                        color: Color32::from_rgb(52, 211, 153),
+                    })
+                    .collect();
+                draw_scientific_plot_titled(
+                    ui,
+                    "folded_sfs_plot",
+                    155.0,
+                    "Minor Allele Count (k)",
+                    "Segregating Sites",
+                    false,
+                    &[],
+                    &[],
+                    &sfs_bars,
+                    &[],
+                    &[],
+                );
+            }
 
             if !sum.ld_pairs.is_empty() {
                 ui.add_space(8.0);
@@ -707,15 +773,20 @@ pub fn render_haplotype_network_view(
         Color32::from_rgb(244, 63, 94),
     ];
 
+    let net_digest = net.compute_network_digest();
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(net.algorithm.label()).strong());
         ui.separator();
         ui.label(format!(
-            "Nodes: {} ({} sampled haplotypes, {} median vectors) | Edges: {} | TCS 95% Limit: {} steps",
+            "Nodes: {} ({} haplotypes, {} mv) | Edges: {} ({} steps) | Cycles: {} | Private/Shared: {}/{} | TCS 95%: {} steps",
             net.nodes.len(),
-            net.nodes.iter().filter(|n| !n.is_median_vector).count(),
-            net.nodes.iter().filter(|n| n.is_median_vector).count(),
-            net.edges.len(),
+            net_digest.sampled_haplotypes,
+            net_digest.median_vectors,
+            net_digest.total_edges,
+            net_digest.total_mutational_steps,
+            net_digest.cyclomatic_reticulations,
+            net_digest.private_haplotype_count,
+            net_digest.shared_haplotype_count,
             net.tcs_parsimony_limit
         ));
     });

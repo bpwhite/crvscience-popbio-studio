@@ -1326,6 +1326,7 @@ impl PopBioApp {
             ExportSlidingCsv,
             ExportNetworkSvg,
             ExportNetworkGexf,
+            ExportNetworkJson,
             ExportT6MatrixJson,
             ExportT6MatrixCsv,
             SaveWorkset,
@@ -1459,6 +1460,12 @@ impl PopBioApp {
                 "Export Action (E2 Gephi)",
                 "export haplotype network gexf gephi e2",
                 PaletteAction::ExportNetworkGexf,
+            ),
+            (
+                "Export Haplotype Network JSON & Digest...",
+                "Export Action (E2 cycles, private/shared haplotypes, nodes, edges)",
+                "export haplotype network json digest cycles reticulation e2",
+                PaletteAction::ExportNetworkJson,
             ),
             (
                 "Export T6 Leslie/Lefkovitch Eigen Digest (JSON)...",
@@ -1696,6 +1703,22 @@ impl PopBioApp {
                                 &net.to_gexf(),
                                 "GEXF graph",
                             ) {
+                                Ok(msg) => msg,
+                                Err(e) => e,
+                            };
+                        }
+                    }
+                }
+                PaletteAction::ExportNetworkJson => {
+                    if let Some(net) = &self.workset.empirical.network {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Network JSON", &["json"])
+                            .set_file_name("haplotype_network.json")
+                            .save_file()
+                        {
+                            self.status_message = match net.to_json_pretty().and_then(|txt| {
+                                write_export_file(&path, &txt, "Haplotype Network JSON")
+                            }) {
                                 Ok(msg) => msg,
                                 Err(e) => e,
                             };

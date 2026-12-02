@@ -123,6 +123,10 @@ enum Commands {
         #[arg(long)]
         out_gexf: Option<PathBuf>,
 
+        /// Optional JSON output path for Haplotype Network topology & digest
+        #[arg(long)]
+        out_network_json: Option<PathBuf>,
+
         /// Optional JSON output path for multi-metric PopGen summary digest
         #[arg(long)]
         out_digest_json: Option<PathBuf>,
@@ -244,6 +248,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 out_windows_csv,
                 out_svg,
                 out_gexf,
+                out_network_json,
                 out_digest_json,
                 out_digest_csv,
             } => {
@@ -316,6 +321,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(p) = out_gexf {
                     fs::write(&p, net.to_gexf())?;
                     println!("Wrote GEXF 1.3 network -> {}", p.display());
+                }
+                if let Some(p) = out_network_json {
+                    fs::write(&p, net.to_json_pretty()?)?;
+                    println!("Wrote Haplotype Network JSON -> {}", p.display());
                 }
                 if let Some(p) = out_digest_json {
                     fs::write(&p, summary.to_digest_json()?)?;

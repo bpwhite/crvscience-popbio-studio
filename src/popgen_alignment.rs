@@ -102,6 +102,10 @@ pub struct PopGenSummary {
     pub amova_pct_within: Option<f64>,
     pub mismatch_histogram: Vec<(usize, usize)>,
     pub harpending_raggedness: f64,
+    #[serde(default)]
+    pub ramos_onsins_r2: Option<f64>,
+    #[serde(default)]
+    pub folded_sfs: Vec<(usize, usize)>,
     pub gc_content_pct: f64,
     pub polymorphic_sites: Vec<PolymorphicSite>,
     pub pop_divergences: Vec<PairwisePopDivergence>,
@@ -109,7 +113,7 @@ pub struct PopGenSummary {
 }
 
 /// Reproducible multi-metric population genetics & neutrality summary digest
-/// (`Watterson's theta`, `Tajima's D`, `Fu & Li D*/F*`, `Fu's Fs`, `AMOVA Phi_ST`, and `Harpending r`).
+/// (`Watterson's theta`, `Tajima's D`, `Fu & Li D*/F*`, `Fu's Fs`, `Ramos-Onsins & Rozas R_2`, `AMOVA Phi_ST`, and `Harpending r`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopGenSummaryDigest {
     pub dataset_name: String,
@@ -131,6 +135,8 @@ pub struct PopGenSummaryDigest {
     pub fu_li_f_star: Option<f64>,
     #[serde(default)]
     pub fus_fs: Option<f64>,
+    #[serde(default)]
+    pub ramos_onsins_r2: Option<f64>,
     #[serde(default)]
     pub amova_phi_st: Option<f64>,
     #[serde(default)]
@@ -194,6 +200,7 @@ impl PopGenSummary {
             fu_li_d_star: self.fu_li_d_star,
             fu_li_f_star: self.fu_li_f_star,
             fus_fs: self.fus_fs,
+            ramos_onsins_r2: self.ramos_onsins_r2,
             amova_phi_st: self.amova_phi_st,
             amova_pct_among: self.amova_pct_among,
             amova_pct_within: self.amova_pct_within,
@@ -219,11 +226,11 @@ impl PopGenSummary {
 /// Export one or more `PopGenSummaryDigest` rows to RFC 4180 CSV.
 pub fn export_popgen_digests_csv(digests: &[PopGenSummaryDigest]) -> String {
     let mut out = String::from(
-        "dataset_name,num_sequences,alignment_length,effective_sites,segregating_sites_s,total_mutations_eta,singleton_sites_eta1,num_haplotypes_k,haplotype_diversity_hd,nucleotide_diversity_pi,watterson_theta_per_locus,watterson_theta_per_site,tajimas_d,tajimas_d_pval_normal,tajimas_d_pval_beta,fu_li_d_star,fu_li_f_star,fus_fs,amova_phi_st,amova_pct_among,amova_pct_within,harpending_raggedness,mean_hudson_fst,gc_content_pct,neutrality_classification\n",
+        "dataset_name,num_sequences,alignment_length,effective_sites,segregating_sites_s,total_mutations_eta,singleton_sites_eta1,num_haplotypes_k,haplotype_diversity_hd,nucleotide_diversity_pi,watterson_theta_per_locus,watterson_theta_per_site,tajimas_d,tajimas_d_pval_normal,tajimas_d_pval_beta,fu_li_d_star,fu_li_f_star,fus_fs,ramos_onsins_r2,amova_phi_st,amova_pct_among,amova_pct_within,harpending_raggedness,mean_hudson_fst,gc_content_pct,neutrality_classification\n",
     );
     for d in digests {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{},{},{:.6},{},{:.2},{}\n",
+            "{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{},{},{},{:.6},{},{:.2},{}\n",
             csv_escape_popgen(&d.dataset_name),
             d.num_sequences,
             d.alignment_length,
@@ -242,6 +249,7 @@ pub fn export_popgen_digests_csv(digests: &[PopGenSummaryDigest]) -> String {
             fmt_opt_f64_csv_pg(d.fu_li_d_star, 6),
             fmt_opt_f64_csv_pg(d.fu_li_f_star, 6),
             fmt_opt_f64_csv_pg(d.fus_fs, 6),
+            fmt_opt_f64_csv_pg(d.ramos_onsins_r2, 6),
             fmt_opt_f64_csv_pg(d.amova_phi_st, 6),
             fmt_opt_f64_csv_pg(d.amova_pct_among, 3),
             fmt_opt_f64_csv_pg(d.amova_pct_within, 3),
@@ -739,6 +747,8 @@ pub fn analyze_alignment(
     let mut parsimony_inf = 0usize;
     let mut singletons_eta1 = 0usize;
     let mut total_mutations_eta = 0usize;
+    let mut seq_singleton_u = vec![0usize; n];
+    let mut folded_sfs_map: BTreeMap<usize, usize> = BTreeMap::new();
 
     for col in 0..l_total {
         let mut has_missing = false;
@@ -772,6 +782,9 @@ pub fn analyze_alignment(
             segregating_s += 1;
             total_mutations_eta += alleles.len() - 1;
             let minor_count = alleles.last().map(|x| x.1).unwrap_or(0);
+            let max_folded_bin = (valid_n / 2).max(1);
+            let folded_bin = minor_count.clamp(1, max_folded_bin);
+            *folded_sfs_map.entry(folded_bin).or_insert(0) += 1;
             let second_count = alleles.get(1).map(|x| x.1).unwrap_or(0);
             let singleton_alleles = alleles.iter().filter(|&&(_, c)| c == 1).count();
             let is_sing = singleton_alleles > 0;
@@ -784,6 +797,21 @@ pub fn analyze_alignment(
             singletons_eta1 += col_eta1;
             if is_pars {
                 parsimony_inf += 1;
+            }
+            if is_sing && valid_n >= 4 && alleles[0].1 >= 2 {
+                for (seq_idx, row) in bytes.iter().enumerate() {
+                    let b = row[col];
+                    let base_count = match b {
+                        b'A' => counts[0],
+                        b'C' => counts[1],
+                        b'G' => counts[2],
+                        b'T' => counts[3],
+                        _ => 0,
+                    };
+                    if base_count == 1 {
+                        seq_singleton_u[seq_idx] += 1;
+                    }
+                }
             }
             polymorphic_sites.push(PolymorphicSite {
                 alignment_col_1based: col + 1,
@@ -947,6 +975,29 @@ pub fn analyze_alignment(
     };
 
     let fus_fs = compute_fus_fs(n, num_haplotypes_k, mean_pairwise_diffs_k);
+    // Ramos-Onsins & Rozas (2002) Eq. 5: R_2 = sqrt((1/n) * sum_i (U_i - k_hat/2)^2) / S
+    let ramos_onsins_r2 = if n >= 4 && segregating_s > 0 {
+        let half_k = 0.5 * mean_pairwise_diffs_k;
+        let mean_sq_dev = seq_singleton_u
+            .iter()
+            .map(|&u| {
+                let d = (u as f64) - half_k;
+                d * d
+            })
+            .sum::<f64>()
+            / nf;
+        Some((mean_sq_dev.sqrt() / s_f).max(0.0))
+    } else {
+        None
+    };
+    let max_folded_bin = (n / 2).max(1);
+    let folded_sfs: Vec<(usize, usize)> = if segregating_s > 0 {
+        (1..=max_folded_bin)
+            .map(|c| (c, folded_sfs_map.get(&c).copied().unwrap_or(0)))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // Multi-population Hudson (1992) F_ST, D_XY, D_a, and Nm
     let mut pop_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -1132,6 +1183,8 @@ pub fn analyze_alignment(
         amova_pct_within,
         mismatch_histogram,
         harpending_raggedness: raggedness,
+        ramos_onsins_r2,
+        folded_sfs,
         gc_content_pct,
         polymorphic_sites,
         pop_divergences,
@@ -1315,5 +1368,32 @@ mod tests {
         if let (Some(pa), Some(pw)) = (tribolium.amova_pct_among, tribolium.amova_pct_within) {
             assert!((pa + pw - 100.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn ramos_onsins_r2_and_folded_sfs_match_analytical_cases() {
+        // Case 1: Ideal star phylogeny (n=4, S=4, each tip carries 1 unique singleton -> k_hat=2.0, U=[1,1,1,1] -> R_2=0.0)
+        let star = parse_sequence_alignment(
+            ">S1|A\nCAAA\n>S2|A\nACAA\n>S3|A\nAACA\n>S4|A\nAAAC\n",
+        )
+        .expect("parse star");
+        let star_sum = analyze_alignment("star", &star, GapHandling::CompleteDeletion).expect("star sum");
+        let r2_star = star_sum.ramos_onsins_r2.expect("star R_2");
+        assert!(r2_star.abs() < 1e-12, "expected R_2 == 0.0, got {r2_star}");
+        assert_eq!(star_sum.folded_sfs, vec![(1, 4), (2, 0)]);
+
+        // Case 2: Asymmetric divergence (3x AAAA + 1x AATT -> n=4, S=2, k_hat=1.0, U=[0,0,0,2] -> R_2 = sqrt(0.75)/2)
+        let asym = parse_sequence_alignment(
+            ">S1|A\nAAAA\n>S2|A\nAAAA\n>S3|A\nAAAA\n>S4|B\nAATT\n",
+        )
+        .expect("parse asym");
+        let asym_sum = analyze_alignment("asym", &asym, GapHandling::CompleteDeletion).expect("asym sum");
+        let r2_asym = asym_sum.ramos_onsins_r2.expect("asym R_2");
+        let expected_r2 = 0.75_f64.sqrt() / 2.0;
+        assert!(
+            (r2_asym - expected_r2).abs() < 1e-12,
+            "expected R_2 == {expected_r2}, got {r2_asym}"
+        );
+        assert_eq!(asym_sum.folded_sfs.iter().map(|(_, c)| *c).sum::<usize>(), asym_sum.segregating_sites_s);
     }
 }

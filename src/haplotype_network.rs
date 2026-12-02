@@ -750,6 +750,130 @@ impl HaplotypeNetwork {
         xml.push_str("</edges>\n</graph>\n</gexf>\n");
         xml
     }
+
+    /// Compute topological & population-structure summary metrics for this haplotype network.
+    pub fn compute_network_digest(&self) -> HaplotypeNetworkDigest {
+        let n_nodes = self.nodes.len();
+        let mut degrees = vec![0usize; n_nodes];
+        let mut dsu = DisjointSet::new(n_nodes);
+        let mut total_mutational_steps = 0usize;
+
+        for e in &self.edges {
+            total_mutational_steps += e.mutational_steps;
+            if e.source < n_nodes && e.target < n_nodes {
+                degrees[e.source] += 1;
+                degrees[e.target] += 1;
+                dsu.union(e.source, e.target);
+            }
+        }
+
+        let mut comp_roots = BTreeSet::new();
+        for i in 0..n_nodes {
+            comp_roots.insert(dsu.find(i));
+        }
+        let connected_components = comp_roots.len();
+        let cyclomatic_reticulations = (self.edges.len() + connected_components).saturating_sub(n_nodes);
+        let sampled_haplotypes = self.nodes.iter().filter(|n| !n.is_median_vector).count();
+        let median_vectors = n_nodes.saturating_sub(sampled_haplotypes);
+        let total_samples: usize = self
+            .nodes
+            .iter()
+            .filter(|n| !n.is_median_vector)
+            .map(|n| n.sample_count)
+            .sum();
+
+        let private_haplotype_count = self
+            .nodes
+            .iter()
+            .filter(|n| !n.is_median_vector && n.pop_counts.iter().filter(|&&c| c > 0).count() == 1)
+            .count();
+        let shared_haplotype_count = self
+            .nodes
+            .iter()
+            .filter(|n| !n.is_median_vector && n.pop_counts.iter().filter(|&&c| c > 0).count() >= 2)
+            .count();
+        let singleton_haplotype_count = self
+            .nodes
+            .iter()
+            .filter(|n| !n.is_median_vector && n.sample_count == 1)
+            .count();
+
+        let (max_degree_hub, max_degree) = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.is_median_vector)
+            .max_by_key(|(idx, n)| (degrees[*idx], n.sample_count))
+            .map(|(idx, n)| (Some(n.label.clone()), degrees[idx]))
+            .unwrap_or((None, 0));
+
+        let mean_degree = if n_nodes > 0 {
+            (2.0 * self.edges.len() as f64) / (n_nodes as f64)
+        } else {
+            0.0
+        };
+
+        HaplotypeNetworkDigest {
+            algorithm: self.algorithm.label().to_string(),
+            epsilon: self.epsilon,
+            tcs_parsimony_limit: self.tcs_parsimony_limit,
+            total_samples,
+            sampled_haplotypes,
+            median_vectors,
+            total_edges: self.edges.len(),
+            total_mutational_steps,
+            connected_components,
+            cyclomatic_reticulations,
+            mean_degree,
+            max_degree,
+            max_degree_hub,
+            private_haplotype_count,
+            shared_haplotype_count,
+            singleton_haplotype_count,
+            populations: self.populations.clone(),
+        }
+    }
+
+    /// Export full haplotype network topology, nodes, edges, and topological digest as pretty RFC 8259 JSON.
+    pub fn to_json_pretty(&self) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct HaplotypeNetworkJson<'a> {
+            digest: HaplotypeNetworkDigest,
+            retained_site_1based: &'a [usize],
+            nodes: &'a [HaplotypeNode],
+            edges: &'a [HaplotypeEdge],
+        }
+        let payload = HaplotypeNetworkJson {
+            digest: self.compute_network_digest(),
+            retained_site_1based: &self.retained_site_1based,
+            nodes: &self.nodes,
+            edges: &self.edges,
+        };
+        serde_json::to_string_pretty(&payload)
+            .map_err(|e| format!("Failed to serialize HaplotypeNetwork JSON: {e}"))
+    }
+}
+
+/// Topological & deme-sharing digest of a reconstructed haplotype network.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HaplotypeNetworkDigest {
+    pub algorithm: String,
+    pub epsilon: usize,
+    pub tcs_parsimony_limit: usize,
+    pub total_samples: usize,
+    pub sampled_haplotypes: usize,
+    pub median_vectors: usize,
+    pub total_edges: usize,
+    pub total_mutational_steps: usize,
+    pub connected_components: usize,
+    pub cyclomatic_reticulations: usize,
+    pub mean_degree: f64,
+    pub max_degree: usize,
+    pub max_degree_hub: Option<String>,
+    pub private_haplotype_count: usize,
+    pub shared_haplotype_count: usize,
+    pub singleton_haplotype_count: usize,
+    pub populations: Vec<String>,
 }
 
 #[cfg(test)]
@@ -871,5 +995,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn network_digest_and_json_report_cycles_components_and_private_haplotypes() {
+        let presets = builtin_alignment_presets();
+        let seqs = parse_sequence_alignment(presets[1].1).expect("parse tribolium");
+        let net = build_haplotype_network(&seqs, NetworkAlgorithm::BandeltMedianJoining, 0)
+            .expect("build network");
+        let digest = net.compute_network_digest();
+        assert_eq!(digest.total_samples, seqs.len());
+        assert_eq!(digest.connected_components, 1);
+        assert!(digest.sampled_haplotypes >= 4);
+        assert_eq!(
+            digest.private_haplotype_count + digest.shared_haplotype_count,
+            digest.sampled_haplotypes
+        );
+        assert!(digest.max_degree >= 1);
+        assert!(digest.max_degree_hub.is_some());
+
+        let json = net.to_json_pretty().expect("network json");
+        let val: serde_json::Value = serde_json::from_str(&json).expect("valid network json");
+        assert_eq!(
+            val["digest"]["total_samples"].as_u64(),
+            Some(seqs.len() as u64)
+        );
+        assert_eq!(
+            val["nodes"].as_array().map(|a| a.len()),
+            Some(net.nodes.len())
+        );
     }
 }
