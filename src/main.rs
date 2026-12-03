@@ -26,10 +26,12 @@ use popbio_studio::gui::{render_headless_screenshot, PopBioApp};
 use popbio_studio::haplotype_network::{build_haplotype_network, NetworkAlgorithm};
 use popbio_studio::model::ModuleId;
 use popbio_studio::popgen_alignment::{
-    analyze_alignment, compute_builtin_popgen_digests, export_popgen_digests_csv,
-    export_popgen_digests_json, parse_sequence_alignment, GapHandling,
+    analyze_alignment, builtin_alignment_presets, compute_builtin_popgen_digests,
+    export_popgen_digests_csv, export_popgen_digests_json, parse_sequence_alignment, GapHandling,
 };
-use popbio_studio::popgen_skyline::{run_skyline_and_expansion, run_sliding_window_scan};
+use popbio_studio::popgen_skyline::{
+    run_skyline_and_expansion, run_sliding_window_scan, SkylineDemographicDigest,
+};
 use popbio_studio::sim_landscapes_matrices::{LeslieLefkovitchSim, MatrixPreset};
 use popbio_studio::workset::WorksetState;
 
@@ -111,9 +113,17 @@ enum Commands {
         #[arg(long)]
         out_skyline_csv: Option<PathBuf>,
 
+        /// Optional JSON output path for Bayesian Skyline demographic summary digest
+        #[arg(long)]
+        out_skyline_json: Option<PathBuf>,
+
         /// Optional CSV output path for Sliding-Window Neutrality & F_ST scan
         #[arg(long)]
         out_windows_csv: Option<PathBuf>,
+
+        /// Optional JSON output path for Sliding-Window selection & divergence-island outlier digest
+        #[arg(long)]
+        out_windows_json: Option<PathBuf>,
 
         /// Optional SVG output path for rendered Haplotype Network
         #[arg(long)]
@@ -147,6 +157,33 @@ enum Commands {
         out_json: Option<PathBuf>,
 
         /// Optional CSV output path for PopGen summary digest
+        #[arg(long)]
+        out_csv: Option<PathBuf>,
+    },
+
+    /// Export Bayesian Skyline demographic summary digest (tMRCA, bottleneck ratio, HPD width, Rogers-Harpending tau) across an input alignment or all 4 built-in presets
+    SkylineDigest {
+        /// Optional FASTA, PHYLIP, or NEXUS alignment path (omit to digest all 4 built-in benchmark alignments)
+        #[arg(long)]
+        input: Option<PathBuf>,
+
+        /// Number of piecewise-constant Bayesian Skyline groups `m`
+        #[arg(long, default_value_t = 4)]
+        bsp_groups: usize,
+
+        /// Number of MCMC iterations for Bayesian Skyline posterior sampling
+        #[arg(long, default_value_t = 2500)]
+        bsp_mcmc_steps: usize,
+
+        /// Molecular clock rate (substitutions / site / generation)
+        #[arg(long, default_value_t = 1.0e-7)]
+        clock_rate: f64,
+
+        /// Optional JSON output path for Skyline demographic summary digest
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+
+        /// Optional CSV output path for Skyline demographic summary digest
         #[arg(long)]
         out_csv: Option<PathBuf>,
     },
@@ -245,7 +282,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 step_bp,
                 out_stats,
                 out_skyline_csv,
+                out_skyline_json,
                 out_windows_csv,
+                out_windows_json,
                 out_svg,
                 out_gexf,
                 out_network_json,
@@ -310,9 +349,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fs::write(&p, sky.to_csv())?;
                     println!("Wrote Bayesian Skyline CSV -> {}", p.display());
                 }
+                if let Some(p) = out_skyline_json {
+                    fs::write(&p, sky.to_digest_json()?)?;
+                    println!("Wrote Bayesian Skyline Demographic Digest JSON -> {}", p.display());
+                }
                 if let Some(p) = out_windows_csv {
                     fs::write(&p, win_scan.to_csv())?;
                     println!("Wrote Sliding-Window Neutrality CSV -> {}", p.display());
+                }
+                if let Some(p) = out_windows_json {
+                    fs::write(&p, win_scan.to_digest_json()?)?;
+                    println!("Wrote Sliding-Window Outlier Digest JSON -> {}", p.display());
                 }
                 if let Some(p) = out_svg {
                     fs::write(&p, net.to_svg(1024, 720))?;
@@ -386,6 +433,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(p) = out_csv {
                     fs::write(&p, export_popgen_digests_csv(&digests))?;
                     println!("Wrote PopGen summary digest CSV -> {}", p.display());
+                }
+                return Ok(());
+            }
+
+            Commands::SkylineDigest {
+                input,
+                bsp_groups,
+                bsp_mcmc_steps,
+                clock_rate,
+                out_json,
+                out_csv,
+            } => {
+                let mut rows: Vec<(String, SkylineDemographicDigest)> = Vec::new();
+                if let Some(in_path) = input {
+                    let raw = fs::read_to_string(&in_path)?;
+                    let seqs = parse_sequence_alignment(&raw)?;
+                    let name = in_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Empirical Alignment")
+                        .to_string();
+                    let summary = analyze_alignment(&name, &seqs, GapHandling::PairwiseDeletion)?;
+                    let sky = run_skyline_and_expansion(
+                        &seqs,
+                        &summary.mismatch_histogram,
+                        bsp_groups,
+                        bsp_mcmc_steps,
+                        clock_rate,
+                        1.0,
+                    )?;
+                    rows.push((name, sky.to_demographic_digest()));
+                } else {
+                    for (title, fasta) in builtin_alignment_presets() {
+                        let seqs = parse_sequence_alignment(&fasta)?;
+                        let summary =
+                            analyze_alignment(&title, &seqs, GapHandling::PairwiseDeletion)?;
+                        let sky = run_skyline_and_expansion(
+                            &seqs,
+                            &summary.mismatch_histogram,
+                            bsp_groups,
+                            bsp_mcmc_steps,
+                            clock_rate,
+                            1.0,
+                        )?;
+                        rows.push((title.to_string(), sky.to_demographic_digest()));
+                    }
+                }
+                println!(
+                    "{:<38} {:>4} {:>10} {:>8} {:>8} {:>8} {:>8}",
+                    "Dataset", "n", "tMRCA", "Bottlnck", "FoldChg", "RH_tau", "Trend"
+                );
+                for (label, d) in &rows {
+                    let short_name: String = label.chars().take(36).collect();
+                    println!(
+                        "{:<38} {:>4} {:>10.2} {:>8.3} {:>8.2} {:>8.3} {}",
+                        short_name,
+                        d.num_tips,
+                        d.tmrca_scaled,
+                        d.bottleneck_ratio,
+                        d.inferred_fold_change,
+                        d.rogers_harpending_tau,
+                        d.demographic_trend
+                    );
+                }
+                if let Some(p) = out_json {
+                    let json = serde_json::to_string_pretty(&rows)?;
+                    fs::write(&p, json)?;
+                    println!("Wrote Skyline demographic digest JSON -> {}", p.display());
+                }
+                if let Some(p) = out_csv {
+                    let mut csv = String::from(SkylineDemographicDigest::csv_header());
+                    for (label, d) in &rows {
+                        csv.push_str(&d.to_csv_row(label));
+                    }
+                    fs::write(&p, csv)?;
+                    println!("Wrote Skyline demographic digest CSV -> {}", p.display());
                 }
                 return Ok(());
             }
@@ -495,6 +618,39 @@ mod tests {
                 assert_eq!(preset, "songbird");
                 assert!(csv_in.is_none());
                 assert_eq!(out_json, Some(PathBuf::from("out/matrix.json")));
+                assert!(out_csv.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_skyline_digest_subcommand() {
+        let parsed = Cli::try_parse_from([
+            "popbio-studio",
+            "skyline-digest",
+            "--bsp-groups",
+            "5",
+            "--bsp-mcmc-steps",
+            "1500",
+            "--out-json",
+            "out/skyline.json",
+        ])
+        .expect("clap parses skyline-digest");
+        match parsed.command {
+            Some(Commands::SkylineDigest {
+                input,
+                bsp_groups,
+                bsp_mcmc_steps,
+                clock_rate,
+                out_json,
+                out_csv,
+            }) => {
+                assert!(input.is_none());
+                assert_eq!(bsp_groups, 5);
+                assert_eq!(bsp_mcmc_steps, 1500);
+                assert!((clock_rate - 1.0e-7).abs() < 1e-15);
+                assert_eq!(out_json, Some(PathBuf::from("out/skyline.json")));
                 assert!(out_csv.is_none());
             }
             other => panic!("unexpected command: {other:?}"),

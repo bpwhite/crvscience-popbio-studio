@@ -19,6 +19,7 @@
    - **Fu & Li's `D*` and `F*` (`E1`, `E4`)**: Uses exact multi-allelic total mutations `eta = sum_site (alleles - 1)`, per-allele singleton count `eta_1`, and complete Simonsen, Churchill & Aquadro (1995) unrooted `F*` variance (`a_theta = (n+1)/(3(n-1)) + (n-5)/n`, `b_theta^2 = ((n-1)/n)^2 d_n + 2(n^2+n+3)/(9n(n-1)) - 2(4 a_1 + 2 - n)/n^2`).
    - **Fu's `Fs` (1997), Ramos-Onsins & Rozas `R_2` (2002) & Excoffier AMOVA `Phi_ST` (`E1`, `popgen-digest`)**: Numerically stable log-space Stirling-number Ewens sampling statistic `Fs`, small-sample `R_2` demographic expansion test, Folded Site Frequency Spectrum (SFS) histogram in `E1`, and 1-level hierarchical AMOVA among-deme vs. within-deme molecular variance partitioning (`Phi_ST`), surfaced in `E1` and JSON/CSV digests.
    - **Haplotype Network Topological & Diversity Digest (`E2`, `analyze-fasta`)**: Computes cyclomatic homoplasy reticulations (`E - V + C`), connected components, private/shared/singleton haplotype counts, and hub degree metrics (`HaplotypeNetworkDigest`), with `--out-network-json`, GUI **Network JSON...** export, and `Ctrl+K` action.
+   - **Bayesian Skyline Demographic & Sliding-Window Outlier Digests (`E3`, `E4`, `skyline-digest`)**: Computes `SkylineDemographicDigest` (`tMRCA`, present/ancestral/min/max `N_e`, bottleneck ratio, 95% HPD width ratio, Rogers–Harpending `tau`/`SSD`/`p_boot`) and `SlidingWindowOutlierDigest` (purifying-sweep `D <= -1.5`, balancing-selection `D >= 1.5`, and `F_ST >= 0.25` divergence-island counts), wired to `skyline-digest`, `analyze-fasta --out-skyline-json/--out-windows-json`, and `Ctrl+K` JSON exports.
    - **Leslie/Lefkovitch Generation Time & Transient Reactivity (`T6`, `matrix-digest`)**: Computes Caswell generation time `T_c`, Stott et al. (2011) normalized first-step reactivity `||A/lambda_1||_1`, and 25-year maximum transient amplification in `T6`, with `matrix-digest` CLI and `Ctrl+K` JSON/CSV exports.
 3. **2D / 3D Canvas & Plot Fidelity**:
    - **Sewall Wright 3D Adaptive Landscape (`T5`)**: Face-normal Lambertian diffuse + Blinn-Phong specular surface relief shading, projected 3D `Trait X` / `Trait Y` / `W_bar` axes with numeric ticks, and a dedicated vertical `W_bar` fitness colorbar (`0.45..1.60`).
@@ -52,9 +53,10 @@
 | `simulate [--module <SLUG>] [--steps 400] [--out simulation_output.csv]` | Run headless dynamical module & export time series + phases to CSV | — |
 | `analyze-fasta <INPUT> [options]` | Empirical FASTA/PHYLIP/NEXUS PopGen, Skyline MCMC, sliding windows, network | — |
 | `popgen-digest [--input <FILE>] [--out-json <JSON>] [--out-csv <CSV>]` | Reproducible multi-metric PopGen digest (`theta_W`, Tajima's `D`, Fu & Li `D*/F*`, Fu's `Fs`, AMOVA `Phi_ST`, Harpending `r`) | Built-in 4 presets |
+| `skyline-digest [--input <FILE>] [--bsp-groups 4] [--bsp-mcmc-steps 2500] [--out-json <JSON>] [--out-csv <CSV>]` | Export Bayesian Skyline demographic digest (`tMRCA`, bottleneck ratio, fold-change, HPD width, Rogers–Harpending `tau`) | Built-in 4 presets |
 | `matrix-digest [--preset <SLUG>] [--csv-in <CSV>] [--out-json <JSON>] [--out-csv <CSV>]` | Export `T6` Leslie/Lefkovitch eigen summary, generation time `T_c`, transient reactivity & stage elasticities | `loggerhead` |
 
-Key `analyze-fasta` flags: `--epsilon 0`, `--bsp-groups 4`, `--bsp-mcmc-steps 2500`, `--clock-rate 1e-7`, `--window-bp 24`, `--step-bp 6`, `--out-stats <JSON>`, `--out-digest-json <JSON>`, `--out-digest-csv <CSV>`, `--out-skyline-csv <CSV>`, `--out-windows-csv <CSV>`, `--out-svg <SVG>`, `--out-gexf <GEXF>`, `--out-network-json <JSON>`.
+Key `analyze-fasta` flags: `--epsilon 0`, `--bsp-groups 4`, `--bsp-mcmc-steps 2500`, `--clock-rate 1e-7`, `--window-bp 24`, `--step-bp 6`, `--out-stats <JSON>`, `--out-digest-json <JSON>`, `--out-digest-csv <CSV>`, `--out-skyline-csv <CSV>`, `--out-skyline-json <JSON>`, `--out-windows-csv <CSV>`, `--out-windows-json <JSON>`, `--out-svg <SVG>`, `--out-gexf <GEXF>`, `--out-network-json <JSON>`.
 
 ## Build & Validation
 
@@ -63,9 +65,9 @@ $env:CARGO_BUILD_JOBS='4'; cargo test --all-targets --release
 cargo run --release
 ```
 
-Observed `--all-targets --release` verification (`35 passed; 0 failed`, zero warnings):
-- `src\lib.rs`: `21 passed; 0 failed` (includes Fu's `Fs`, Ramos-Onsins & Rozas `R_2`, Folded SFS, AMOVA `Phi_ST`, PopGen summary digest JSON/CSV, Haplotype Network topological digest/JSON, and `T6` generation-time/transient-reactivity digest tests)
-- `src\main.rs`: `2 passed; 0 failed` (embedded icon + `matrix-digest` CLI parser)
+Observed `--all-targets --release` verification (`37 passed; 0 failed`, zero warnings):
+- `src\lib.rs`: `22 passed; 0 failed` (includes Fu's `Fs`, Ramos-Onsins & Rozas `R_2`, Folded SFS, AMOVA `Phi_ST`, PopGen summary digest JSON/CSV, Haplotype Network topological digest/JSON, Bayesian Skyline & Sliding-Window outlier digests, and `T6` generation-time/transient-reactivity digest tests)
+- `src\main.rs`: `3 passed; 0 failed` (embedded icon + `matrix-digest` & `skyline-digest` CLI parsers)
 - `tests\popbio_integration.rs`: `12 passed; 0 failed` (verifies identical-sequence Harpending `r == 1.0`, tri-allelic `{A:6, C:1, G:1}` `eta == 2, singleton_sites_eta1 == 2` with exact Simonsen/Fu & Li `D*`/`F*`, BSP MCMC bounds rejection & boundary Hastings ratio, adaptive scientific tick formatting, hotkeys `1`–`4`/`R`/`.`/`N`, and all 19 modules stepping & exporting cleanly).
 
 ## Documentation

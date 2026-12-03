@@ -1323,7 +1323,9 @@ impl PopBioApp {
             ExportPopGenJson,
             ExportPopGenCsv,
             ExportSkylineCsv,
+            ExportSkylineDigestJson,
             ExportSlidingCsv,
+            ExportSlidingDigestJson,
             ExportNetworkSvg,
             ExportNetworkGexf,
             ExportNetworkJson,
@@ -1444,10 +1446,22 @@ impl PopBioApp {
                 PaletteAction::ExportSkylineCsv,
             ),
             (
+                "Export Bayesian Skyline Demographic Digest (JSON)...",
+                "Export Action (E3 tMRCA, bottleneck ratio, HPD width, Rogers-Harpending)",
+                "export bayesian skyline demographic digest json tmrca bottleneck e3",
+                PaletteAction::ExportSkylineDigestJson,
+            ),
+            (
                 "Export Sliding-Window Neutrality CSV...",
                 "Export Action (E4 Sliding Window)",
                 "export sliding window neutrality fst csv e4",
                 PaletteAction::ExportSlidingCsv,
+            ),
+            (
+                "Export Sliding-Window Outlier Digest (JSON)...",
+                "Export Action (E4 sweep/balancing/F_ST island summary)",
+                "export sliding window outlier digest json sweep balancing fst e4",
+                PaletteAction::ExportSlidingDigestJson,
             ),
             (
                 "Export Haplotype Network SVG...",
@@ -1655,6 +1669,22 @@ impl PopBioApp {
                         }
                     }
                 }
+                PaletteAction::ExportSkylineDigestJson => {
+                    if let Some(sky) = &self.workset.empirical.skyline_report {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JSON Digest", &["json"])
+                            .set_file_name("bayesian_skyline_digest.json")
+                            .save_file()
+                        {
+                            self.status_message = match sky.to_digest_json().and_then(|txt| {
+                                write_export_file(&path, &txt, "Bayesian Skyline Digest JSON")
+                            }) {
+                                Ok(msg) => msg,
+                                Err(e) => e,
+                            };
+                        }
+                    }
+                }
                 PaletteAction::ExportSlidingCsv => {
                     if let Some(win) = &self.workset.empirical.sliding_report {
                         if let Some(path) = rfd::FileDialog::new()
@@ -1667,6 +1697,22 @@ impl PopBioApp {
                                 &win.to_csv(),
                                 "Sliding-Window CSV",
                             ) {
+                                Ok(msg) => msg,
+                                Err(e) => e,
+                            };
+                        }
+                    }
+                }
+                PaletteAction::ExportSlidingDigestJson => {
+                    if let Some(win) = &self.workset.empirical.sliding_report {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JSON Digest", &["json"])
+                            .set_file_name("sliding_window_outlier_digest.json")
+                            .save_file()
+                        {
+                            self.status_message = match win.to_digest_json().and_then(|txt| {
+                                write_export_file(&path, &txt, "Sliding-Window Outlier Digest JSON")
+                            }) {
                                 Ok(msg) => msg,
                                 Err(e) => e,
                             };

@@ -895,6 +895,143 @@ impl SkylineAndExpansionReport {
         }
         csv
     }
+
+    /// Build a compact demographic summary digest from the BSP trajectory and Rogers-Harpending fit.
+    pub fn to_demographic_digest(&self) -> SkylineDemographicDigest {
+        let ne_present_median = self.grid.first().map(|p| p.ne_median).unwrap_or(0.0);
+        let ne_ancestral_median = self.grid.last().map(|p| p.ne_median).unwrap_or(0.0);
+        let mut ne_min_median = f64::INFINITY;
+        let mut ne_max_median = 0.0_f64;
+        let mut hpd_ratio_sum = 0.0_f64;
+        let mut hpd_count = 0usize;
+
+        for pt in &self.grid {
+            if pt.ne_median.is_finite() {
+                ne_min_median = ne_min_median.min(pt.ne_median);
+                ne_max_median = ne_max_median.max(pt.ne_median);
+                if pt.ne_median > 1e-12 && pt.ne_upper_95 >= pt.ne_lower_95 {
+                    hpd_ratio_sum += (pt.ne_upper_95 - pt.ne_lower_95) / pt.ne_median;
+                    hpd_count += 1;
+                }
+            }
+        }
+        if !ne_min_median.is_finite() {
+            ne_min_median = 0.0;
+        }
+        let bottleneck_ratio = if ne_max_median > 1e-12 {
+            (ne_min_median / ne_max_median).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let mean_hpd95_width_ratio = if hpd_count > 0 {
+            hpd_ratio_sum / (hpd_count as f64)
+        } else {
+            0.0
+        };
+
+        SkylineDemographicDigest {
+            num_tips: self.num_tips,
+            tmrca_subs_per_site: self.tmrca_subs_per_site,
+            tmrca_scaled: self.tmrca_scaled,
+            bsp_groups_m: self.bsp_groups_m,
+            mcmc_steps: self.mcmc_steps,
+            mcmc_acceptance_rate: self.mcmc_acceptance_rate,
+            generalized_aicc: self.generalized_aicc,
+            ne_present_median,
+            ne_ancestral_median,
+            ne_min_median,
+            ne_max_median,
+            bottleneck_ratio,
+            inferred_fold_change: self.inferred_fold_change,
+            mean_hpd95_width_ratio,
+            rogers_harpending_tau: self.expansion.tau,
+            rogers_harpending_ssd: self.expansion.ssd_expansion,
+            rogers_harpending_p_boot: self.expansion.bootstrap_p_ssd,
+            demographic_trend: self.demographic_trend.clone(),
+        }
+    }
+
+    pub fn to_digest_json(&self) -> Result<String, String> {
+        let digest = self.to_demographic_digest();
+        serde_json::to_string_pretty(&digest)
+            .map_err(|e| format!("Failed to serialize skyline demographic digest JSON: {e}"))
+    }
+}
+
+/// Compact quantitative demographic summary of a Bayesian Skyline + Rogers-Harpending analysis.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkylineDemographicDigest {
+    pub num_tips: usize,
+    pub tmrca_subs_per_site: f64,
+    pub tmrca_scaled: f64,
+    pub bsp_groups_m: usize,
+    pub mcmc_steps: usize,
+    pub mcmc_acceptance_rate: f64,
+    pub generalized_aicc: f64,
+    pub ne_present_median: f64,
+    pub ne_ancestral_median: f64,
+    pub ne_min_median: f64,
+    pub ne_max_median: f64,
+    pub bottleneck_ratio: f64,
+    pub inferred_fold_change: f64,
+    pub mean_hpd95_width_ratio: f64,
+    pub rogers_harpending_tau: f64,
+    pub rogers_harpending_ssd: f64,
+    pub rogers_harpending_p_boot: f64,
+    pub demographic_trend: String,
+}
+
+impl SkylineDemographicDigest {
+    pub fn csv_header() -> &'static str {
+        "dataset,num_tips,tmrca_subs,tmrca_scaled,bsp_groups_m,mcmc_accept,aicc,ne_present,ne_ancestral,ne_min,ne_max,bottleneck_ratio,fold_change,hpd95_width_ratio,rh_tau,rh_ssd,rh_p_boot,demographic_trend\n"
+    }
+
+    pub fn to_csv_row(&self, dataset_label: &str) -> String {
+        let esc_ds = dataset_label.replace('"', "\"\"");
+        let esc_trend = self.demographic_trend.replace('"', "\"\"");
+        format!(
+            "\"{}\",{},{:.8},{:.4},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.6},{:.4},\"{}\"\n",
+            esc_ds,
+            self.num_tips,
+            self.tmrca_subs_per_site,
+            self.tmrca_scaled,
+            self.bsp_groups_m,
+            self.mcmc_acceptance_rate,
+            self.generalized_aicc,
+            self.ne_present_median,
+            self.ne_ancestral_median,
+            self.ne_min_median,
+            self.ne_max_median,
+            self.bottleneck_ratio,
+            self.inferred_fold_change,
+            self.mean_hpd95_width_ratio,
+            self.rogers_harpending_tau,
+            self.rogers_harpending_ssd,
+            self.rogers_harpending_p_boot,
+            esc_trend
+        )
+    }
+}
+
+/// Summary of selection-regime and divergence-island outliers across a sliding-window scan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlidingWindowOutlierDigest {
+    pub alignment_length: usize,
+    pub window_bp: usize,
+    pub step_bp: usize,
+    pub num_windows: usize,
+    pub mean_pi: f64,
+    pub mean_theta_w: f64,
+    pub mean_tajimas_d: f64,
+    pub min_tajimas_d: f64,
+    pub max_tajimas_d: f64,
+    pub mean_hudson_fst: f64,
+    pub max_hudson_fst: f64,
+    pub purifying_sweep_windows: usize,
+    pub balancing_selection_windows: usize,
+    pub high_fst_island_windows: usize,
+    pub peak_fst_window_midpoint_bp: f64,
+    pub min_tajima_window_midpoint_bp: f64,
 }
 
 /// Counts valid single-interval boundary shifts across adjacent skyline groups.
@@ -994,5 +1131,144 @@ impl SlidingWindowScanReport {
             ));
         }
         csv
+    }
+
+    /// Summarize neutrality extremes and high-F_ST divergence islands across all scanned windows.
+    pub fn to_outlier_digest(&self) -> SlidingWindowOutlierDigest {
+        let n = self.windows.len();
+        if n == 0 {
+            return SlidingWindowOutlierDigest {
+                alignment_length: self.alignment_length,
+                window_bp: self.window_bp,
+                step_bp: self.step_bp,
+                num_windows: 0,
+                mean_pi: 0.0,
+                mean_theta_w: 0.0,
+                mean_tajimas_d: 0.0,
+                min_tajimas_d: 0.0,
+                max_tajimas_d: 0.0,
+                mean_hudson_fst: 0.0,
+                max_hudson_fst: 0.0,
+                purifying_sweep_windows: 0,
+                balancing_selection_windows: 0,
+                high_fst_island_windows: 0,
+                peak_fst_window_midpoint_bp: 0.0,
+                min_tajima_window_midpoint_bp: 0.0,
+            };
+        }
+        let inv_n = 1.0 / (n as f64);
+        let mut pi_sum = 0.0;
+        let mut tw_sum = 0.0;
+        let mut d_sum = 0.0;
+        let mut fst_sum = 0.0;
+        let mut min_d = f64::INFINITY;
+        let mut max_d = f64::NEG_INFINITY;
+        let mut max_fst = f64::NEG_INFINITY;
+        let mut min_d_mid = 0.0;
+        let mut peak_fst_mid = 0.0;
+        let mut purifying = 0usize;
+        let mut balancing = 0usize;
+        let mut high_fst = 0usize;
+
+        for w in &self.windows {
+            pi_sum += w.pi_per_site;
+            tw_sum += w.theta_w_per_site;
+            d_sum += w.tajimas_d;
+            fst_sum += w.mean_hudson_fst;
+            if w.tajimas_d < min_d {
+                min_d = w.tajimas_d;
+                min_d_mid = w.midpoint_bp;
+            }
+            if w.tajimas_d > max_d {
+                max_d = w.tajimas_d;
+            }
+            if w.mean_hudson_fst > max_fst {
+                max_fst = w.mean_hudson_fst;
+                peak_fst_mid = w.midpoint_bp;
+            }
+            if w.tajimas_d <= -1.5 {
+                purifying += 1;
+            } else if w.tajimas_d >= 1.5 {
+                balancing += 1;
+            }
+            if w.mean_hudson_fst >= 0.25 {
+                high_fst += 1;
+            }
+        }
+
+        SlidingWindowOutlierDigest {
+            alignment_length: self.alignment_length,
+            window_bp: self.window_bp,
+            step_bp: self.step_bp,
+            num_windows: n,
+            mean_pi: pi_sum * inv_n,
+            mean_theta_w: tw_sum * inv_n,
+            mean_tajimas_d: d_sum * inv_n,
+            min_tajimas_d: if min_d.is_finite() { min_d } else { 0.0 },
+            max_tajimas_d: if max_d.is_finite() { max_d } else { 0.0 },
+            mean_hudson_fst: fst_sum * inv_n,
+            max_hudson_fst: if max_fst.is_finite() { max_fst } else { 0.0 },
+            purifying_sweep_windows: purifying,
+            balancing_selection_windows: balancing,
+            high_fst_island_windows: high_fst,
+            peak_fst_window_midpoint_bp: peak_fst_mid,
+            min_tajima_window_midpoint_bp: min_d_mid,
+        }
+    }
+
+    pub fn to_digest_json(&self) -> Result<String, String> {
+        let digest = self.to_outlier_digest();
+        serde_json::to_string_pretty(&digest)
+            .map_err(|e| format!("Failed to serialize sliding-window outlier digest JSON: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popgen_alignment::{builtin_alignment_presets, parse_sequence_alignment};
+
+    #[test]
+    fn skyline_and_sliding_window_digests_are_well_formed() {
+        let presets = builtin_alignment_presets();
+        let (title, fasta) = &presets[1]; // Tribolium 3-island archipelago
+        let seqs = parse_sequence_alignment(fasta).expect("parse preset");
+        let summary =
+            analyze_alignment(title, &seqs, GapHandling::PairwiseDeletion).expect("summary");
+        let sky = run_skyline_and_expansion(
+            &seqs,
+            &summary.mismatch_histogram,
+            4,
+            1200,
+            1.0e-7,
+            1.0,
+        )
+        .expect("skyline");
+
+        let sky_digest = sky.to_demographic_digest();
+        assert_eq!(sky_digest.num_tips, seqs.len());
+        assert!(sky_digest.ne_min_median <= sky_digest.ne_max_median);
+        assert!(sky_digest.bottleneck_ratio > 0.0 && sky_digest.bottleneck_ratio <= 1.0);
+        assert!(sky_digest.mean_hpd95_width_ratio >= 0.0);
+        let sky_json = sky.to_digest_json().expect("sky json");
+        let parsed: serde_json::Value = serde_json::from_str(&sky_json).expect("valid sky json");
+        assert!(parsed.get("bottleneck_ratio").is_some());
+        let csv_row = sky_digest.to_csv_row(title);
+        assert_eq!(csv_row.lines().count(), 1);
+
+        let win = run_sliding_window_scan(&seqs, 24, 6, GapHandling::PairwiseDeletion)
+            .expect("sliding window");
+        let win_digest = win.to_outlier_digest();
+        assert_eq!(win_digest.num_windows, win.windows.len());
+        assert!(win_digest.min_tajimas_d <= win_digest.mean_tajimas_d + 1e-9);
+        assert!(win_digest.mean_tajimas_d <= win_digest.max_tajimas_d + 1e-9);
+        assert!(
+            win_digest.purifying_sweep_windows + win_digest.balancing_selection_windows
+                <= win_digest.num_windows
+        );
+        let win_json = win.to_digest_json().expect("win json");
+        let parsed_win: serde_json::Value =
+            serde_json::from_str(&win_json).expect("valid win json");
+        assert!(parsed_win.get("high_fst_island_windows").is_some());
     }
 }
