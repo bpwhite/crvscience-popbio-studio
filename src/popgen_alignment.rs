@@ -110,6 +110,28 @@ pub struct PopGenSummary {
     pub polymorphic_sites: Vec<PolymorphicSite>,
     pub pop_divergences: Vec<PairwisePopDivergence>,
     pub ld_pairs: Vec<LdPairStat>,
+    #[serde(default)]
+    pub ld_recombination_digest: LdRecombinationDigest,
+}
+
+/// Linkage Disequilibrium & Four-Gamete Recombination Summary Digest
+/// (Kelly's `Z_nS` (1997), mean `|D'|`, Hudson & Kaplan (1985) minimum recombination events `R_m`,
+/// Wall's `B` & `Q` (1999) congruence statistics, and OLS `r^2` distance-decay slope).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LdRecombinationDigest {
+    pub dataset_name: String,
+    pub num_sequences: usize,
+    pub biallelic_informative_sites: usize,
+    pub ld_pair_count: usize,
+    pub kelly_zns: Option<f64>,
+    pub mean_d_prime_abs: Option<f64>,
+    pub max_r_squared: Option<f64>,
+    pub hudson_kaplan_rm: usize,
+    pub incompatible_four_gamete_pairs: usize,
+    pub four_gamete_fraction: f64,
+    pub walls_b: Option<f64>,
+    pub walls_q: Option<f64>,
+    pub r2_decay_slope_per_bp: Option<f64>,
 }
 
 /// Reproducible multi-metric population genetics & neutrality summary digest
@@ -165,6 +187,17 @@ fn fmt_opt_f64_csv_pg(v: Option<f64>, decimals: usize) -> String {
 }
 
 impl PopGenSummary {
+    /// Serialize this alignment's LD & recombination digest to pretty JSON.
+    pub fn to_ld_digest_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(&self.ld_recombination_digest)
+            .map_err(|e| format!("Failed to serialize LD recombination digest JSON: {e}"))
+    }
+
+    /// Serialize this alignment's LD & recombination digest to a single-row CSV with header.
+    pub fn to_ld_digest_csv(&self) -> String {
+        export_ld_digests_csv(std::slice::from_ref(&self.ld_recombination_digest))
+    }
+
     /// Build a compact reproducible multi-metric `PopGenSummaryDigest`.
     pub fn to_digest(&self) -> PopGenSummaryDigest {
         let mean_hudson_fst = if self.pop_divergences.is_empty() {
@@ -260,6 +293,215 @@ pub fn export_popgen_digests_csv(digests: &[PopGenSummaryDigest]) -> String {
         ));
     }
     out
+}
+
+/// Export one or more `LdRecombinationDigest` rows to RFC 4180 CSV.
+pub fn export_ld_digests_csv(digests: &[LdRecombinationDigest]) -> String {
+    let mut out = String::from(
+        "dataset_name,num_sequences,biallelic_informative_sites,ld_pair_count,kelly_zns,mean_d_prime_abs,max_r_squared,hudson_kaplan_rm,incompatible_four_gamete_pairs,four_gamete_fraction,walls_b,walls_q,r2_decay_slope_per_bp\n",
+    );
+    for d in digests {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{:.6},{},{},{}\n",
+            csv_escape_popgen(&d.dataset_name),
+            d.num_sequences,
+            d.biallelic_informative_sites,
+            d.ld_pair_count,
+            fmt_opt_f64_csv_pg(d.kelly_zns, 6),
+            fmt_opt_f64_csv_pg(d.mean_d_prime_abs, 6),
+            fmt_opt_f64_csv_pg(d.max_r_squared, 6),
+            d.hudson_kaplan_rm,
+            d.incompatible_four_gamete_pairs,
+            d.four_gamete_fraction,
+            fmt_opt_f64_csv_pg(d.walls_b, 6),
+            fmt_opt_f64_csv_pg(d.walls_q, 6),
+            fmt_opt_f64_csv_pg(d.r2_decay_slope_per_bp, 8),
+        ));
+    }
+    out
+}
+
+/// Export one or more `LdRecombinationDigest` rows to pretty RFC 8259 JSON.
+pub fn export_ld_digests_json(digests: &[LdRecombinationDigest]) -> Result<String, String> {
+    serde_json::to_string_pretty(digests)
+        .map_err(|e| format!("Failed to serialize LD recombination digest array JSON: {e}"))
+}
+
+/// Compute comparative `LdRecombinationDigest` rows across all 4 built-in benchmark alignments.
+pub fn compute_builtin_ld_digests(
+    gap_handling: GapHandling,
+) -> Result<Vec<LdRecombinationDigest>, String> {
+    let mut out = Vec::new();
+    for (title, raw) in builtin_alignment_presets() {
+        let seqs = parse_sequence_alignment(raw)?;
+        let summary = analyze_alignment(title, &seqs, gap_handling)?;
+        out.push(summary.ld_recombination_digest);
+    }
+    Ok(out)
+}
+
+/// Compute Kelly's `Z_nS`, Hudson & Kaplan (1985) minimum recombination events `R_m`,
+/// Wall's `B` & `Q` (1999) congruence statistics, and OLS `r^2` distance-decay slope.
+fn compute_ld_recombination_digest(
+    dataset_name: &str,
+    bytes: &[&[u8]],
+    polymorphic_sites: &[PolymorphicSite],
+    ld_pairs: &[LdPairStat],
+) -> LdRecombinationDigest {
+    let biallelic_sites: Vec<&PolymorphicSite> = polymorphic_sites
+        .iter()
+        .filter(|p| p.alleles.len() == 2 && p.is_parsimony_informative)
+        .take(64)
+        .collect();
+    let s_bi = biallelic_sites.len();
+    let ld_pair_count = ld_pairs.len();
+
+    let (kelly_zns, mean_d_prime_abs, max_r_squared, r2_decay_slope_per_bp) =
+        if ld_pair_count > 0 {
+            let pf = ld_pair_count as f64;
+            let sum_r2: f64 = ld_pairs.iter().map(|p| p.r_squared).sum();
+            let sum_dp: f64 = ld_pairs.iter().map(|p| p.d_prime_abs).sum();
+            let max_r2 = ld_pairs
+                .iter()
+                .map(|p| p.r_squared)
+                .fold(0.0_f64, f64::max);
+            let mean_x = ld_pairs.iter().map(|p| p.distance_bp as f64).sum::<f64>() / pf;
+            let mean_y = sum_r2 / pf;
+            let mut cov = 0.0;
+            let mut var_x = 0.0;
+            for p in ld_pairs {
+                let dx = (p.distance_bp as f64) - mean_x;
+                cov += dx * (p.r_squared - mean_y);
+                var_x += dx * dx;
+            }
+            let slope = if var_x > 1e-12 {
+                Some(cov / var_x)
+            } else {
+                None
+            };
+            (Some(mean_y), Some(sum_dp / pf), Some(max_r2), slope)
+        } else {
+            (None, None, None, None)
+        };
+
+    // Hudson & Kaplan (1985) four-gamete test across all biallelic parsimony-informative pairs.
+    let mut incompatible_intervals: Vec<(usize, usize)> = Vec::new();
+    let total_bi_pairs = if s_bi >= 2 { s_bi * (s_bi - 1) / 2 } else { 0 };
+    for i in 0..s_bi {
+        let ca = biallelic_sites[i].alignment_col_1based - 1;
+        let maj_a = biallelic_sites[i].alleles[0].0 as u8;
+        for j in (i + 1)..s_bi {
+            let cb = biallelic_sites[j].alignment_col_1based - 1;
+            let maj_b = biallelic_sites[j].alleles[0].0 as u8;
+            let mut gamete_mask = 0u8;
+            for row in bytes {
+                if is_valid_base(row[ca]) && is_valid_base(row[cb]) {
+                    let bit_a = u8::from(row[ca] != maj_a);
+                    let bit_b = u8::from(row[cb] != maj_b);
+                    gamete_mask |= 1u8 << ((bit_a << 1) | bit_b);
+                    if gamete_mask == 0b1111 {
+                        break;
+                    }
+                }
+            }
+            if gamete_mask == 0b1111 {
+                incompatible_intervals.push((i, j));
+            }
+        }
+    }
+    let incompatible_four_gamete_pairs = incompatible_intervals.len();
+    let four_gamete_fraction = if total_bi_pairs > 0 {
+        (incompatible_four_gamete_pairs as f64) / (total_bi_pairs as f64)
+    } else {
+        0.0
+    };
+    // Exact minimum number of recombination intervals R_m via greedy right-endpoint scheduling
+    incompatible_intervals.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let mut hudson_kaplan_rm = 0usize;
+    let mut last_right: Option<usize> = None;
+    for &(left, right) in &incompatible_intervals {
+        if last_right.is_none_or(|prev_r| left >= prev_r) {
+            hudson_kaplan_rm += 1;
+            last_right = Some(right);
+        }
+    }
+
+    // Wall's (1999) B and Q congruence statistics across adjacent biallelic informative sites
+    let (walls_b, walls_q) = if s_bi >= 2 {
+        let denom = (s_bi - 1) as f64;
+        let mut b_prime = 0usize;
+        let mut in_congruent_pair = vec![false; s_bi];
+        for i in 0..(s_bi - 1) {
+            let ca = biallelic_sites[i].alignment_col_1based - 1;
+            let cb = biallelic_sites[i + 1].alignment_col_1based - 1;
+            let maj_a = biallelic_sites[i].alleles[0].0 as u8;
+            let maj_b = biallelic_sites[i + 1].alleles[0].0 as u8;
+            let mut gamete_mask = 0u8;
+            for row in bytes {
+                if is_valid_base(row[ca]) && is_valid_base(row[cb]) {
+                    let bit_a = u8::from(row[ca] != maj_a);
+                    let bit_b = u8::from(row[cb] != maj_b);
+                    gamete_mask |= 1u8 << ((bit_a << 1) | bit_b);
+                }
+            }
+            if gamete_mask.count_ones() <= 2 {
+                b_prime += 1;
+                in_congruent_pair[i] = true;
+                in_congruent_pair[i + 1] = true;
+            }
+        }
+        // Count distinct canonical partitions A among sites participating in >= 1 congruent adjacent pair
+        let mut distinct_partitions: std::collections::BTreeSet<Vec<u8>> =
+            std::collections::BTreeSet::new();
+        for (idx, &flag) in in_congruent_pair.iter().enumerate() {
+            if !flag {
+                continue;
+            }
+            let c = biallelic_sites[idx].alignment_col_1based - 1;
+            let maj = biallelic_sites[idx].alleles[0].0 as u8;
+            let mut pat: Vec<u8> = bytes
+                .iter()
+                .map(|row| {
+                    if !is_valid_base(row[c]) {
+                        2u8
+                    } else {
+                        u8::from(row[c] != maj)
+                    }
+                })
+                .collect();
+            if let Some(&first_valid) = pat.iter().find(|&&v| v <= 1) {
+                if first_valid == 1 {
+                    for v in &mut pat {
+                        if *v <= 1 {
+                            *v = 1 - *v;
+                        }
+                    }
+                }
+            }
+            distinct_partitions.insert(pat);
+        }
+        let wb = (b_prime as f64) / denom;
+        let wq = ((b_prime + distinct_partitions.len()) as f64) / (s_bi as f64);
+        (Some(wb.clamp(0.0, 1.0)), Some(wq.clamp(0.0, 1.0)))
+    } else {
+        (None, None)
+    };
+
+    LdRecombinationDigest {
+        dataset_name: dataset_name.to_string(),
+        num_sequences: bytes.len(),
+        biallelic_informative_sites: s_bi,
+        ld_pair_count,
+        kelly_zns,
+        mean_d_prime_abs,
+        max_r_squared,
+        hudson_kaplan_rm,
+        incompatible_four_gamete_pairs,
+        four_gamete_fraction,
+        walls_b,
+        walls_q,
+        r2_decay_slope_per_bp,
+    }
 }
 
 /// Export one or more `PopGenSummaryDigest` rows to pretty RFC 8259 JSON.
@@ -1157,6 +1399,9 @@ pub fn analyze_alignment(
         }
     }
 
+    let ld_recombination_digest =
+        compute_ld_recombination_digest(dataset_name, &bytes, &polymorphic_sites, &ld_pairs);
+
     Ok(PopGenSummary {
         dataset_name: dataset_name.to_string(),
         num_sequences: n,
@@ -1189,6 +1434,7 @@ pub fn analyze_alignment(
         polymorphic_sites,
         pop_divergences,
         ld_pairs,
+        ld_recombination_digest,
     })
 }
 
@@ -1395,5 +1641,45 @@ mod tests {
             "expected R_2 == {expected_r2}, got {r2_asym}"
         );
         assert_eq!(asym_sum.folded_sfs.iter().map(|(_, c)| *c).sum::<usize>(), asym_sum.segregating_sites_s);
+    }
+
+    #[test]
+    fn ld_recombination_digest_matches_kelly_zns_hudson_kaplan_rm_and_walls_bq() {
+        // Case 1: Complete linkage / no recombination (4 sequences, 4 perfectly linked biallelic sites)
+        let linked = parse_sequence_alignment(
+            ">S1|A\nAAAA\n>S2|A\nAAAA\n>S3|B\nCCCC\n>S4|B\nCCCC\n",
+        )
+        .expect("parse linked");
+        let linked_sum = analyze_alignment("linked", &linked, GapHandling::CompleteDeletion)
+            .expect("linked sum");
+        let d_link = &linked_sum.ld_recombination_digest;
+        assert_eq!(d_link.biallelic_informative_sites, 4);
+        assert_eq!(d_link.hudson_kaplan_rm, 0);
+        assert_eq!(d_link.incompatible_four_gamete_pairs, 0);
+        assert!((d_link.kelly_zns.expect("Z_nS") - 1.0).abs() < 1e-12);
+        assert!((d_link.walls_b.expect("Wall B") - 1.0).abs() < 1e-12);
+        assert!((d_link.walls_q.expect("Wall Q") - 1.0).abs() < 1e-12);
+
+        // Case 2: Exact four-gamete recombination between sites (1,2) and (3,4)
+        let recomb = parse_sequence_alignment(
+            ">S1|A\nAAAA\n>S2|A\nAAAA\n>S3|A\nAACC\n>S4|A\nAACC\n>S5|B\nCCAA\n>S6|B\nCCAA\n>S7|B\nCCCC\n>S8|B\nCCCC\n",
+        )
+        .expect("parse recomb");
+        let recomb_sum = analyze_alignment("recomb", &recomb, GapHandling::CompleteDeletion)
+            .expect("recomb sum");
+        let d_rec = &recomb_sum.ld_recombination_digest;
+        assert_eq!(d_rec.hudson_kaplan_rm, 1);
+        assert_eq!(d_rec.incompatible_four_gamete_pairs, 4);
+        assert!(d_rec.kelly_zns.expect("Z_nS") < 0.5);
+
+        // Built-in presets JSON & CSV exports
+        let builtin = compute_builtin_ld_digests(GapHandling::PairwiseDeletion).expect("builtin ld");
+        assert_eq!(builtin.len(), 4);
+        let json = export_ld_digests_json(&builtin).expect("ld json");
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid ld json");
+        assert_eq!(parsed.as_array().map(|a| a.len()), Some(4));
+        let csv = export_ld_digests_csv(&builtin);
+        assert_eq!(csv.lines().count(), 5);
+        assert!(csv.contains("kelly_zns,mean_d_prime_abs,max_r_squared,hudson_kaplan_rm"));
     }
 }

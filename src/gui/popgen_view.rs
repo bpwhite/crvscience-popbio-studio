@@ -701,23 +701,57 @@ pub fn render_popgen_summary_view(ui: &mut Ui, emp: &mut EmpiricalWorkspaceState
                 );
             }
 
-            if !sum.ld_pairs.is_empty() {
+            if !sum.ld_pairs.is_empty() || sum.ld_recombination_digest.biallelic_informative_sites >= 2 {
                 ui.add_space(8.0);
-                ui.collapsing("Linkage Disequilibrium (r^2 & |D'| across Informative Sites)", |ui| {
-                    egui::Grid::new("ld_grid").striped(true).show(ui, |ui| {
-                        for hdr in ["Site A", "Site B", "Distance (bp)", "r^2", "|D'|"] {
-                            ui.label(RichText::new(hdr).strong());
-                        }
-                        ui.end_row();
-                        for ld in sum.ld_pairs.iter().take(20) {
-                            ui.label(format!("bp {}", ld.site_a_1based));
-                            ui.label(format!("bp {}", ld.site_b_1based));
-                            ui.label(format!("{}", ld.distance_bp));
-                            ui.label(format!("{:.4}", ld.r_squared));
-                            ui.label(format!("{:.4}", ld.d_prime_abs));
-                            ui.end_row();
-                        }
+                let ldd = &sum.ld_recombination_digest;
+                let fmt_opt = |v: Option<f64>| {
+                    v.map(|x| format!("{x:.4}")).unwrap_or_else(|| "N/A".to_string())
+                };
+                ui.collapsing("Linkage Disequilibrium & Recombination (Z_nS, R_m, Wall's B/Q)", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Kelly's Z_nS: {}", fmt_opt(ldd.kelly_zns)))
+                                .strong()
+                                .color(Color32::from_rgb(56, 189, 248)),
+                        )
+                        .on_hover_text("Mean pairwise r^2 across biallelic informative sites (Kelly 1997)");
+                        ui.separator();
+                        ui.label(format!("Mean |D'|: {}", fmt_opt(ldd.mean_d_prime_abs)));
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!(
+                                "Hudson-Kaplan R_m: {} ({} 4-gamete pairs)",
+                                ldd.hudson_kaplan_rm, ldd.incompatible_four_gamete_pairs
+                            ))
+                            .strong()
+                            .color(Color32::from_rgb(251, 146, 60)),
+                        )
+                        .on_hover_text("Minimum recombination events via exact four-gamete interval cover (Hudson & Kaplan 1985)");
+                        ui.separator();
+                        ui.label(format!(
+                            "Wall's B / Q: {} / {}",
+                            fmt_opt(ldd.walls_b),
+                            fmt_opt(ldd.walls_q)
+                        ))
+                        .on_hover_text("Adjacent-site congruence statistics (Wall 1999)");
                     });
+                    if !sum.ld_pairs.is_empty() {
+                        ui.add_space(4.0);
+                        egui::Grid::new("ld_grid").striped(true).show(ui, |ui| {
+                            for hdr in ["Site A", "Site B", "Distance (bp)", "r^2", "|D'|"] {
+                                ui.label(RichText::new(hdr).strong());
+                            }
+                            ui.end_row();
+                            for ld in sum.ld_pairs.iter().take(20) {
+                                ui.label(format!("bp {}", ld.site_a_1based));
+                                ui.label(format!("bp {}", ld.site_b_1based));
+                                ui.label(format!("{}", ld.distance_bp));
+                                ui.label(format!("{:.4}", ld.r_squared));
+                                ui.label(format!("{:.4}", ld.d_prime_abs));
+                                ui.end_row();
+                            }
+                        });
+                    }
                 });
             }
         });

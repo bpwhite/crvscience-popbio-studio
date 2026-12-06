@@ -26,7 +26,8 @@ use popbio_studio::gui::{render_headless_screenshot, PopBioApp};
 use popbio_studio::haplotype_network::{build_haplotype_network, NetworkAlgorithm};
 use popbio_studio::model::ModuleId;
 use popbio_studio::popgen_alignment::{
-    analyze_alignment, builtin_alignment_presets, compute_builtin_popgen_digests,
+    analyze_alignment, builtin_alignment_presets, compute_builtin_ld_digests,
+    compute_builtin_popgen_digests, export_ld_digests_csv, export_ld_digests_json,
     export_popgen_digests_csv, export_popgen_digests_json, parse_sequence_alignment, GapHandling,
 };
 use popbio_studio::popgen_skyline::{
@@ -144,6 +145,25 @@ enum Commands {
         /// Optional CSV output path for multi-metric PopGen summary digest
         #[arg(long)]
         out_digest_csv: Option<PathBuf>,
+
+        /// Optional JSON output path for Linkage Disequilibrium & Recombination digest (Z_nS, R_m, Wall B/Q)
+        #[arg(long)]
+        out_ld_json: Option<PathBuf>,
+    },
+
+    /// Export Linkage Disequilibrium & Four-Gamete Recombination digest (Kelly Z_nS, mean |D'|, Hudson-Kaplan R_m, Wall B/Q) across an input alignment or all 4 built-in presets
+    LdDigest {
+        /// Optional FASTA, PHYLIP, or NEXUS alignment path (omit to digest all 4 built-in benchmark alignments)
+        #[arg(long)]
+        input: Option<PathBuf>,
+
+        /// Optional JSON output path for LD & recombination digest
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+
+        /// Optional CSV output path for LD & recombination digest
+        #[arg(long)]
+        out_csv: Option<PathBuf>,
     },
 
     /// Export reproducible multi-metric PopGen summary digest (Watterson theta, Tajima's D, Fu & Li D*/F*, Fu's Fs, AMOVA Phi_ST, Harpending r) across an input alignment or all 4 built-in presets
@@ -290,6 +310,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 out_network_json,
                 out_digest_json,
                 out_digest_csv,
+                out_ld_json,
             } => {
                 let raw = fs::read_to_string(&input)?;
                 let seqs = parse_sequence_alignment(&raw)?;
@@ -380,6 +401,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(p) = out_digest_csv {
                     fs::write(&p, summary.to_digest_csv())?;
                     println!("Wrote PopGen digest CSV -> {}", p.display());
+                }
+                if let Some(p) = out_ld_json {
+                    fs::write(&p, summary.to_ld_digest_json()?)?;
+                    println!("Wrote LD & Recombination digest JSON -> {}", p.display());
+                }
+                return Ok(());
+            }
+
+            Commands::LdDigest {
+                input,
+                out_json,
+                out_csv,
+            } => {
+                let digests = if let Some(path) = input {
+                    let raw = fs::read_to_string(&path)?;
+                    let seqs = parse_sequence_alignment(&raw)?;
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Empirical Alignment");
+                    let summary = analyze_alignment(name, &seqs, GapHandling::PairwiseDeletion)?;
+                    vec![summary.ld_recombination_digest]
+                } else {
+                    compute_builtin_ld_digests(GapHandling::PairwiseDeletion)?
+                };
+                println!(
+                    "{:<40} {:>4} {:>5} {:>8} {:>8} {:>4} {:>5} {:>7} {:>7}",
+                    "DATASET", "N", "S_BI", "Z_NS", "|D'|", "R_M", "4GAM", "WALL_B", "WALL_Q"
+                );
+                for d in &digests {
+                    let fmt_o = |v: Option<f64>| {
+                        v.map(|x| format!("{x:.4}"))
+                            .unwrap_or_else(|| "--".to_string())
+                    };
+                    let short_name: String = d.dataset_name.chars().take(38).collect();
+                    println!(
+                        "{:<40} {:>4} {:>5} {:>8} {:>8} {:>4} {:>5} {:>7} {:>7}",
+                        short_name,
+                        d.num_sequences,
+                        d.biallelic_informative_sites,
+                        fmt_o(d.kelly_zns),
+                        fmt_o(d.mean_d_prime_abs),
+                        d.hudson_kaplan_rm,
+                        d.incompatible_four_gamete_pairs,
+                        fmt_o(d.walls_b),
+                        fmt_o(d.walls_q),
+                    );
+                }
+                if let Some(p) = out_json {
+                    fs::write(&p, export_ld_digests_json(&digests)?)?;
+                    println!("Wrote LD & Recombination digest JSON -> {}", p.display());
+                }
+                if let Some(p) = out_csv {
+                    fs::write(&p, export_ld_digests_csv(&digests))?;
+                    println!("Wrote LD & Recombination digest CSV -> {}", p.display());
                 }
                 return Ok(());
             }
@@ -652,6 +728,31 @@ mod tests {
                 assert!((clock_rate - 1.0e-7).abs() < 1e-15);
                 assert_eq!(out_json, Some(PathBuf::from("out/skyline.json")));
                 assert!(out_csv.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_ld_digest_subcommand() {
+        let parsed = Cli::try_parse_from([
+            "popbio-studio",
+            "ld-digest",
+            "--out-json",
+            "out/ld.json",
+            "--out-csv",
+            "out/ld.csv",
+        ])
+        .expect("clap parses ld-digest");
+        match parsed.command {
+            Some(Commands::LdDigest {
+                input,
+                out_json,
+                out_csv,
+            }) => {
+                assert!(input.is_none());
+                assert_eq!(out_json, Some(PathBuf::from("out/ld.json")));
+                assert_eq!(out_csv, Some(PathBuf::from("out/ld.csv")));
             }
             other => panic!("unexpected command: {other:?}"),
         }

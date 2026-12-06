@@ -1322,6 +1322,8 @@ impl PopBioApp {
             ExportModuleCsv,
             ExportPopGenJson,
             ExportPopGenCsv,
+            ExportLdRecombJson,
+            ExportLdRecombCsv,
             ExportSkylineCsv,
             ExportSkylineDigestJson,
             ExportSlidingCsv,
@@ -1438,6 +1440,18 @@ impl PopBioApp {
                 "Export Action (Watterson theta, Tajima D, Fu & Li, Harpending r)",
                 "export popgen summary digest csv watterson tajima fu li harpending",
                 PaletteAction::ExportPopGenCsv,
+            ),
+            (
+                "Export LD & Recombination Digest (JSON)...",
+                "Export Action (E1 Kelly Z_nS, Hudson-Kaplan R_m, Wall B/Q)",
+                "export ld linkage disequilibrium recombination kelly zns hudson kaplan rm wall json e1",
+                PaletteAction::ExportLdRecombJson,
+            ),
+            (
+                "Export LD & Recombination Digest (CSV)...",
+                "Export Action (E1 Kelly Z_nS, Hudson-Kaplan R_m, Wall B/Q)",
+                "export ld linkage disequilibrium recombination kelly zns hudson kaplan rm wall csv e1",
+                PaletteAction::ExportLdRecombCsv,
             ),
             (
                 "Export Bayesian Skyline CSV...",
@@ -1644,6 +1658,40 @@ impl PopBioApp {
                                 &path,
                                 &sum.to_digest_csv(),
                                 "PopGen Summary Digest CSV",
+                            ) {
+                                Ok(msg) => msg,
+                                Err(e) => e,
+                            };
+                        }
+                    }
+                }
+                PaletteAction::ExportLdRecombJson => {
+                    if let Some(sum) = &self.workset.empirical.summary {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("JSON Digest", &["json"])
+                            .set_file_name("ld_recombination_digest.json")
+                            .save_file()
+                        {
+                            self.status_message = match sum.to_ld_digest_json().and_then(|txt| {
+                                write_export_file(&path, &txt, "LD & Recombination Digest JSON")
+                            }) {
+                                Ok(msg) => msg,
+                                Err(e) => e,
+                            };
+                        }
+                    }
+                }
+                PaletteAction::ExportLdRecombCsv => {
+                    if let Some(sum) = &self.workset.empirical.summary {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("CSV Table", &["csv"])
+                            .set_file_name("ld_recombination_digest.csv")
+                            .save_file()
+                        {
+                            self.status_message = match write_export_file(
+                                &path,
+                                &sum.to_ld_digest_csv(),
+                                "LD & Recombination Digest CSV",
                             ) {
                                 Ok(msg) => msg,
                                 Err(e) => e,
